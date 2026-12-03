@@ -38,7 +38,7 @@ class ProwideIso20022ParserAdapterTest {
         assertThat(first.amount()).isEqualTo(Money.of("1000.00", Currency.CHF));
         assertThat(first.referenceType()).isEqualTo(ReferenceType.QRR);
         assertThat(first.normalizedReference()).isEqualTo("210000000003139471430009017");
-        assertThat(first.debtorName()).isEqualTo("Leman Logistics SA");
+        assertThat(first.debtorName()).isEqualTo("Example GmbH");
 
         var second = parsed.transactions().get(1);
         assertThat(second.idempotencyKey()).isEqualTo("REF:CH-BANK-TX-20261202-0002");
@@ -146,11 +146,11 @@ class ProwideIso20022ParserAdapterTest {
                         <NtryDtls>
                           <TxDtls>
                             <Amt Ccy="CHF">40.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
-                            <RltdPties><Dbtr><Pty><Nm>Zürich Handel AG</Nm></Pty></Dbtr></RltdPties>
+                            <RltdPties><Dbtr><Pty><Nm>Muster-Übung AG</Nm></Pty></Dbtr></RltdPties>
                           </TxDtls>
                           <TxDtls>
                             <Amt Ccy="CHF">60.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
-                            <RltdPties><Dbtr><Pty><Nm>Genève Services SA</Nm></Pty></Dbtr></RltdPties>
+                            <RltdPties><Dbtr><Pty><Nm>Exemple-Élan SA</Nm></Pty></Dbtr></RltdPties>
                           </TxDtls>
                         </NtryDtls>
                       </Ntry>
@@ -192,8 +192,8 @@ class ProwideIso20022ParserAdapterTest {
         assertThat(tx1.idempotencyKey()).isNotEqualTo(tx2.idempotencyKey());
 
         // ISO-8859-1 umlauts & accents preserved cleanly
-        assertThat(tx1.debtorName()).isEqualTo("Zürich Handel AG");
-        assertThat(tx2.debtorName()).isEqualTo("Genève Services SA");
+        assertThat(tx1.debtorName()).isEqualTo("Muster-Übung AG");
+        assertThat(tx2.debtorName()).isEqualTo("Exemple-Élan SA");
     }
 
     @Test

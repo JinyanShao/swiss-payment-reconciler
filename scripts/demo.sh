@@ -25,19 +25,19 @@ INVOICE_JSON=$(curl -fsS -X POST "${BASE_URL}/api/v1/invoices" \
     "invoiceNumber": "'"${INVOICE_NO}"'",
     "creditorIban": "CH4431999123000889012",
     "creditorAddress": {
-      "name": "Alpen Precision AG",
-      "street": "Bahnhofstrasse",
+      "name": "Acme SA",
+      "street": "Rue Exemple",
       "houseNumber": "12",
-      "postalCode": "8001",
-      "town": "Zürich",
+      "postalCode": "1000",
+      "town": "Ville Exemple",
       "countryCode": "CH"
     },
     "debtorAddress": {
-      "name": "Leman Logistics SA",
-      "street": "Rue du Rhône",
+      "name": "Example GmbH",
+      "street": "Musterstrasse",
       "houseNumber": "40",
-      "postalCode": "1204",
-      "town": "Genève",
+      "postalCode": "8000",
+      "town": "Musterstadt",
       "countryCode": "CH"
     },
     "referenceType": "QRR",

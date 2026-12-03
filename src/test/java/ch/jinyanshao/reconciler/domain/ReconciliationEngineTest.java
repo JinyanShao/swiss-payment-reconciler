@@ -33,9 +33,9 @@ class ReconciliationEngineTest {
     private static final SwissIban QR_IBAN = SwissIban.of(SwissDomainPrimitivesTest.VALID_QR_IBAN);
     private static final SwissIban STD_IBAN = SwissIban.of(SwissDomainPrimitivesTest.VALID_STANDARD_IBAN);
     private static final StructuredAddress CREDITOR = new StructuredAddress(
-            "Alpen Precision GmbH", "Rue de Lausanne", "18", "1700", "Fribourg", "CH");
+            "Acme SA", "Rue Exemple", "18", "1000", "Ville Exemple", "CH");
     private static final StructuredAddress DEBTOR = new StructuredAddress(
-            "Leman Logistics SA", "Avenue de la Gare", "5", "1003", "Lausanne", "CH");
+            "Example GmbH", "Musterstrasse", "5", "8000", "Musterstadt", "CH");
 
     private final ReconciliationEngine engine = new ReconciliationEngine();
 
@@ -235,7 +235,7 @@ class ReconciliationEngineTest {
                 refType,
                 ref,
                 ref,
-                "Leman Logistics SA",
+                "Example GmbH",
                 "CH5800791123000889012",
                 null,
                 NOW

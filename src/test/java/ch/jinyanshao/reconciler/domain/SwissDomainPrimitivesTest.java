@@ -104,11 +104,11 @@ class SwissDomainPrimitivesTest {
     @DisplayName("StructuredAddress enforces SIX SPS 2025/2026 mandatory fields")
     void structuredAddressValidation() {
         StructuredAddress addr = new StructuredAddress(
-                "Helvetia Cloud AG", "Bahnhofstrasse", "42", "8001", "Zürich", "ch");
+                "Acme SA", "Rue Exemple", "42", "1000", "Ville Exemple", "ch");
         assertThat(addr.countryCode()).isEqualTo("CH");
 
         assertThatThrownBy(() -> new StructuredAddress(
-                "Helvetia Cloud AG", "Bahnhofstrasse", " ", "8001", "Zürich", "CH"))
+                "Acme SA", "Rue Exemple", " ", "1000", "Ville Exemple", "CH"))
                 .isInstanceOf(DomainValidationException.class)
                 .hasMessageContaining("House number");
     }

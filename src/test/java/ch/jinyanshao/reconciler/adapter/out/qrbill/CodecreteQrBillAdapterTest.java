@@ -23,9 +23,9 @@ class CodecreteQrBillAdapterTest {
     private final CodecreteQrBillAdapter adapter = new CodecreteQrBillAdapter();
 
     private static final StructuredAddress CREDITOR = new StructuredAddress(
-            "Helvetia Precision AG", "Bahnhofstrasse", "12", "8001", "Zürich", "CH");
+            "Acme SA", "Rue Exemple", "12", "1000", "Ville Exemple", "CH");
     private static final StructuredAddress DEBTOR = new StructuredAddress(
-            "Romandie Biotech SA", "Rue du Rhône", "40", "1204", "Genève", "CH");
+            "Example GmbH", "Musterstrasse", "40", "8000", "Musterstadt", "CH");
 
     @ParameterizedTest
     @EnumSource(QrBillLanguage.class)

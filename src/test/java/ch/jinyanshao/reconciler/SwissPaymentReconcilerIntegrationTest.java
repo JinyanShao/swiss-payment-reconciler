@@ -51,9 +51,9 @@ class SwissPaymentReconcilerIntegrationTest {
     private static final String STD_IBAN = "CH5800791123000889012";
 
     private static final AddressDto CREDITOR = new AddressDto(
-            "Alpen Systems AG", "Bahnhofstrasse", "10", "8001", "Zürich", "CH");
+            "Acme SA", "Rue Exemple", "10", "1000", "Ville Exemple", "CH");
     private static final AddressDto DEBTOR = new AddressDto(
-            "Helvetia Trade SA", "Rue du Lac", "22", "1207", "Genève", "CH");
+            "Example GmbH", "Musterstrasse", "22", "8000", "Musterstadt", "CH");
 
     @Autowired
     private MockMvc mockMvc;
