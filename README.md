@@ -3,121 +3,121 @@
 [![Java](https://img.shields.io/badge/Java-21%20LTS-007396?logo=openjdk&logoColor=white)](https://adoptium.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.3-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![ISO 20022](https://img.shields.io/badge/ISO%2020022-camt.054%20%2F%20camt.053%20v08-1F2937)](#iso-20022-and-swiss-payment-standards)
+[![ISO 20022](https://img.shields.io/badge/ISO%2020022-camt.054%20%2F%20camt.053%20v08-1F2937)](#iso-20022-et-standards-de-paiement-suisses)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-I built this Java backend service to model the full Swiss accounts-receivable loop: issuing SIX-compliant QR-Bills, ingesting ISO 20022 bank notifications (`camt.054.001.08`) and end-of-day statements (`camt.053.001.08`), reconciling incoming payments against open invoices, and recording every movement in an append-only double-entry ledger based on the Swiss KMU Chart of Accounts.
+J'ai développé ce service backend Java pour couvrir le cycle complet d'encaissement et de réconciliation bancaire en Suisse : émission de QR-factures conformes aux directives SIX, import d'avis intrajournaliers ISO 20022 (`camt.054.001.08`) et d'extraits de fin de journée (`camt.053.001.08`), lettrage automatique des créances clients et tenue d'un grand livre en partie double strictement immuable basé sur le plan comptable suisse PME.
 
-## Why I Built This
+## Pourquoi j'ai construit ce projet
 
-Most payment demos stop at parsing an XML file or updating a `paid` boolean on an invoice row. In Swiss banking workflows, the tricky parts happen around the edges:
+La plupart des exemples de paiement s'arrêtent à la lecture d'un fichier XML ou à la mise à jour d'un simple statut `PAID`. Dans la pratique bancaire suisse, la vraie complexité vient des cas limites :
 
-- A payment can arrive intraday in a `camt.054` batch notification and show up again at night in the `camt.053` statement.
-- Customers split invoices across multiple transfers, overpay by mistake, wire money without a QR reference, or pay in the wrong currency.
-- Bank statements also include debit fees (`DBIT`), reversals (`RvslInd=true`), pending entries (`PDNG`), and multiple accounts in the same file.
-- Accounting entries cannot be silently overwritten or deleted once posted.
+- Un même encaissement arrive en cours de journée dans un avis groupé `camt.054`, puis réapparaît le soir dans l'extrait `camt.053`.
+- Un client règle une facture en plusieurs acomptes, verse un trop-perçu, paie sans référence QR ou envoie des euros pour une facture en CHF.
+- Les extraits bancaires mélangent aussi des frais débités (`DBIT`), des annulations (`RvslInd=true`), des mouvements en attente (`PDNG`) et plusieurs comptes dans un même fichier.
+- Une écriture comptable validée ne doit jamais être modifiée ni supprimée en place.
 
-I wanted a self-contained Java 21 / Spring Boot 4 / PostgreSQL codebase where those edge cases are handled explicitly in the domain model and verified against a real database.
+J'ai voulu concevoir une base de code Java 21 / Spring Boot 4 / PostgreSQL où ces règles métier sont modélisées explicitement dans le domaine et vérifiées sur une vraie base de données.
 
-## Design Choices I Made
+## Mes choix d'architecture
 
-### 1. Hexagonal Core Enforced with ArchUnit
+### 1. Cœur métier hexagonal contrôlé par ArchUnit
 
-I kept the `domain` package completely free of Spring, JPA, Jackson, and XML library imports, and enforced that boundary with [HexagonalArchitectureTest](src/test/java/ch/jinyanshao/reconciler/architecture/HexagonalArchitectureTest.java). The same test suite also rejects any `float` or `double` fields in `domain` or `adapter.out.persistence` so monetary values stay strictly `BigDecimal` (`NUMERIC(19, 4)` in PostgreSQL).
+J'ai isolé le package `domain` de toute dépendance technique (aucun import Spring, JPA, Jackson ou parseur XML) et j'ai verrouillé cette frontière avec [HexagonalArchitectureTest](src/test/java/ch/jinyanshao/reconciler/architecture/HexagonalArchitectureTest.java). Les mêmes règles interdisent également tout champ `float` ou `double` dans `domain` et `adapter.out.persistence` afin de garder tous les montants en `BigDecimal` (`NUMERIC(19, 4)` côté PostgreSQL).
 
 ```mermaid
 flowchart LR
-    Client["REST Clients / Bank Feed"] --> Web["adapter.in.web<br/>Controllers + RFC 9457 + OpenAPI"]
-    Web --> App["application.service<br/>Idempotent Import, @Version Retry, Manual Review"]
-    App --> Domain["domain<br/>Pure Java 21 Core<br/>Money, SwissIban, QRR/SCOR, Engine, Ledger"]
+    Client["Clients REST / Flux bancaire"] --> Web["adapter.in.web<br/>Contrôleurs + RFC 9457 + OpenAPI"]
+    Web --> App["application.service<br/>Import idempotent, Retry @Version, File manuelle"]
+    App --> Domain["domain<br/>Cœur Java 21 pur<br/>Money, SwissIban, QRR/SCOR, Moteur, Grand livre"]
     App --> OutPorts["application.port.out"]
-    OutPorts --> Jpa["adapter.out.persistence<br/>JPA + Flyway + PG Triggers"]
-    OutPorts --> Iso["adapter.out.iso20022<br/>XXE Guard + Prowide camt.054/053"]
+    OutPorts --> Jpa["adapter.out.persistence<br/>JPA + Flyway + Triggers PG"]
+    OutPorts --> Iso["adapter.out.iso20022<br/>Filtre XXE + Prowide camt.054/053"]
     OutPorts --> Qr["adapter.out.qrbill<br/>Codecrete QR-Bill PDF/SVG"]
     Jpa --> Pg[("PostgreSQL 16")]
 ```
 
-### 2. ISO 20022 and Swiss Payment Standards
+### 2. ISO 20022 et standards de paiement suisses
 
-- **SIX SPS 2025/2026 rules**: I validate CH/LI IBANs with ISO 13616 Mod-97 (`02..98`), detect QR-IBANs via institution range `30000–31999`, require 27-digit Modulo 10 recursive QRR references for QR-IBANs and ISO 11649 `RFxx` SCOR references for regular IBANs, and enforce structured postal addresses.
-- **QR-Bill output**: I integrated `net.codecrete.qrbill:qrbill-generator` to render official PDF and SVG payment slips in DE, FR, IT, and EN for CHF and EUR invoices.
-- **XML ingestion and hardening**: Before passing any upload to `pw-iso20022`, I stream-cap raw XML bodies (5 MB) and run a DOM pre-flight check that disables `DOCTYPE` and external entities (blocking XXE and Billion Laughs expansion), preserves declared encodings such as `ISO-8859-1`, skips non-`BOOK` entries (`PDNG`/`INFO`), and rejects legacy `.04` schemas with RFC 9457 `ProblemDetail` responses.
+- **Conformité SIX SPS 2025/2026** : je valide les IBAN CH/LI par contrôle Modulo 97 ISO 13616 (`02..98`), je distingue les QR-IBAN via la plage d'identifiants bancaires `30000–31999`, j'impose une référence QRR à 27 chiffres (Modulo 10 récursif) avec un QR-IBAN et une référence SCOR ISO 11649 (`RFxx`) avec un IBAN classique, ainsi que des adresses postales structurées.
+- **Génération de QR-factures** : j'utilise `net.codecrete.qrbill:qrbill-generator` pour produire les bulletins PDF et SVG officiels en DE, FR, IT et EN, en CHF ou en EUR.
+- **Sécurisation de l'import XML** : avant de confier un fichier à `pw-iso20022`, je borne le flux entrant à 5 Mo et j'exécute une pré-validation DOM qui bloque `DOCTYPE` et les entités externes (protection XXE et *Billion Laughs*), respecte l'encodage déclaré (y compris `ISO-8859-1`), ignore les écritures non comptabilisées (`PDNG` / `INFO`) et rejette les anciens schémas `.04` via des réponses RFC 9457 `ProblemDetail`.
 
-### 3. Two-Layer Idempotency and Concurrency Safety
+### 3. Double idempotence et gestion de la concurrence
 
-- **Batch level**: Each upload is fingerprinted with `SHA-256` and tracked through `IN_PROGRESS -> COMPLETED | FAILED`. Completed files replay idempotently without re-booking; failed runs can be safely retried without losing remaining transactions.
-- **Transaction level**: Each booking carries a deterministic `(account_iban, idempotency_key)` constraint per account, so an intraday `camt.054` credit repeated in an end-of-day `camt.053` statement is detected as a duplicate, while distinct items inside a batch `<Ntry>` never collide on a shared summary reference.
-- **Optimistic locking**: Both `invoices` and `reconciliation_records` carry JPA `@Version` columns. Single-transaction reconciliation runs in isolated `REQUIRES_NEW` boundaries with bounded retry + jitter so concurrent partial payments never lose updates, while concurrent manual allocations of the same suspense receipt allow exactly one winner (`200` vs `409`).
+- **Niveau lot (fichier)** : chaque fichier importé est identifié par son empreinte `SHA-256` et suit un cycle `IN_PROGRESS -> COMPLETED | FAILED`. Un fichier déjà traité est rejoué de façon idempotente sans double comptabilisation ; un lot en échec peut être relancé sans perdre les transactions restantes.
+- **Niveau transaction (inter-messages)** : chaque mouvement est protégé par une contrainte unique `(account_iban, idempotency_key)` par compte. Ainsi, un crédit reçu en `camt.054` puis repris dans le `camt.053` du soir est ignoré comme doublon, tandis que plusieurs transactions distinctes au sein d'une écriture groupée `<Ntry>` ne peuvent pas entrer en collision sur une référence de lot commune.
+- **Verrouillage optimiste** : `invoices` et `reconciliation_records` portent chacun une colonne `@Version`. Chaque transaction bancaire est traitée dans sa propre frontière transactionnelle `REQUIRES_NEW` avec relance bornée + *jitter* afin d'éviter toute perte de mise à jour lors de paiements partiels simultanés, tandis que deux affectations manuelles concurrentes sur un même montant en attente n'autorisent qu'un seul gagnant (`200` contre `409`).
 
-### 4. Append-Only Swiss KMU Double-Entry Ledger
+### 4. Grand livre en partie double immuable (Plan comptable suisse PME)
 
-Every `JournalEntry` validates at construction time that it has at least two lines, a single currency, strictly positive amounts, and `SUM(DEBIT) == SUM(CREDIT)`. At the database level, PostgreSQL `BEFORE UPDATE OR DELETE` triggers block direct mutation of `journal_entries` and `journal_lines`, and a partial unique index prevents reversing the same entry twice.
+Chaque `JournalEntry` vérifie dès sa construction qu'elle contient au moins deux lignes, une devise unique, des montants strictement positifs et `SOMME(DÉBIT) == SOMME(CRÉDIT)`. Côté base de données, des triggers PostgreSQL `BEFORE UPDATE OR DELETE` bloquent toute altération directe de `journal_entries` et `journal_lines`, et un index unique partiel empêche de contre-passer deux fois la même écriture.
 
-| Event | Debit | Credit |
+| Événement métier | Débit | Crédit |
 | :--- | :--- | :--- |
-| Invoice issued | `1100 Accounts Receivable` | `3000 Operating Revenue` |
-| Exact / partial payment | `1020 Bank Account` | `1100 Accounts Receivable` |
-| Overpayment | `1020 Bank Account` | `1100 Accounts Receivable` + `2050 Customer Overpayments` |
-| Unmatched credit | `1020 Bank Account` | `1090 Unallocated Receipts Suspense` |
-| Manual suspense allocation | `1090 Unallocated Receipts Suspense` | `1100 Accounts Receivable` (+ `2050` if excess) |
-| Bank debit / fee (`DBIT`) | `6940 Bank Charges` | `1020 Bank Account` |
-| Cancellation / correction | Opposite-side `REVERSAL` entry | Linked via `reversal_of_entry_id` |
+| Émission de facture | `1100 Créances clients` | `3000 Chiffre d'affaires` |
+| Paiement exact ou partiel | `1020 Banque` | `1100 Créances clients` |
+| Trop-perçu | `1020 Banque` | `1100 Créances clients` + `2050 Trop-perçus clients` |
+| Encaissement non identifié | `1020 Banque` | `1090 Compte d'attente` |
+| Affectation manuelle du suspens | `1090 Compte d'attente` | `1100 Créances clients` (+ `2050` si excédent) |
+| Frais bancaires (`DBIT`) | `6940 Frais bancaires` | `1020 Banque` |
+| Annulation / correction | Écriture inverse (`REVERSAL`) | Liée par `reversal_of_entry_id` |
 
-## Running It Locally
+## Lancer le projet en local
 
-### Requirements
+### Prérequis
 
-- Docker (for PostgreSQL and Testcontainers)
-- Java 21+ (Maven Wrapper `./mvnw` is included, so no local Maven install is needed)
+- Docker (pour PostgreSQL et Testcontainers)
+- Java 21+ (le wrapper Maven `./mvnw` est inclus, aucune installation locale de Maven n'est requise)
 
-### Run the Full Verification Suite
+### Exécuter la suite complète de vérification
 
-This runs unit tests, ArchUnit rules, Flyway migrations against a real PostgreSQL 16 Testcontainers instance, end-to-end and multi-threaded concurrency tests, and JaCoCo coverage gates (>= 85% overall and per core package):
+Cette commande lance les tests unitaires, les règles ArchUnit, les migrations Flyway sur un conteneur PostgreSQL 16 réel (Testcontainers), les tests d'intégration et de concurrence multi-thread, ainsi que les seuils de couverture JaCoCo (≥ 85 % global et par package cœur) :
 
 ```bash
 ./mvnw verify
 ```
 
-### Start the API with PostgreSQL
+### Démarrer l'API avec PostgreSQL
 
 ```bash
 docker compose up -d postgres
 ./mvnw spring-boot:run
 ```
 
-Once running:
+Une fois le service démarré :
 
-- Swagger UI: `http://localhost:8080/swagger-ui.html`
-- OpenAPI spec: `http://localhost:8080/v3/api-docs`
-- Health & metrics: `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`
+- Interface Swagger : `http://localhost:8080/swagger-ui.html`
+- Spécification OpenAPI : `http://localhost:8080/v3/api-docs`
+- Santé et métriques : `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`
 
-### Try the End-to-End Demo Script
+### Tester le scénario complet en une commande
 
-With the service running locally, this script issues a fresh CHF QR-Bill invoice, downloads its French PDF slip, imports a matching `camt.054.001.08` notification twice (showing `idempotentReplay: true` on the second call), and prints the balanced CHF trial balance:
+Avec le service lancé en local, ce script crée une nouvelle facture CHF avec référence QRR valide, télécharge sa QR-facture PDF en français, importe deux fois un avis `camt.054.001.08` identique (pour observer `idempotentReplay: true` au second appel) et affiche la balance de vérification CHF équilibrée :
 
 ```bash
 ./scripts/demo.sh
 ```
 
-## REST API Overview
+## Aperçu de l'API REST
 
-| Method | Endpoint | Purpose |
+| Méthode | Endpoint | Rôle |
 | :--- | :--- | :--- |
-| `POST` | `/api/v1/invoices` | Issue a Swiss invoice (QRR or SCOR) and post `Dr 1100 / Cr 3000` |
-| `GET` | `/api/v1/invoices` | List invoices (`?status=OPEN\|PARTIALLY_PAID\|PAID\|OVERPAID\|CANCELLED`) |
-| `GET` | `/api/v1/invoices/{id}` | Fetch invoice totals, status, and optimistic lock version |
-| `POST` | `/api/v1/invoices/{id}/cancel` | Cancel an `OPEN` invoice and append an immutable reversal entry |
-| `GET` | `/api/v1/invoices/{id}/qrbill` | Render a SIX QR-Bill (`?format=PDF\|SVG&language=DE\|FR\|IT\|EN`) |
-| `POST` | `/api/v1/reconciliation/import` | Upload `camt.054.001.08` or `camt.053.001.08` XML (`multipart/form-data`) |
-| `POST` | `/api/v1/reconciliation/import/xml` | Submit raw `application/xml` ISO 20022 payload |
-| `GET` | `/api/v1/reconciliation/batches` | List import batches with status and processed/duplicate counts |
-| `GET` | `/api/v1/reconciliation/manual-review` | List unresolved suspense receipts and flagged bank reversals |
-| `POST` | `/api/v1/reconciliation/manual-review/{recordId}/allocate` | Allocate a suspense receipt to an open invoice |
-| `POST` | `/api/v1/reconciliation/manual-review/{recordId}/acknowledge` | Acknowledge and close a non-suspense review item |
-| `GET` | `/api/v1/ledger/entries` | List immutable double-entry journal entries |
-| `POST` | `/api/v1/ledger/entries/{entryId}/reverse` | Append a single opposite-side reversal entry |
-| `GET` | `/api/v1/ledger/trial-balance` | Compute real-time KMU trial balance (`?currency=CHF\|EUR`) |
+| `POST` | `/api/v1/invoices` | Émettre une facture suisse (QRR ou SCOR) et passer `Dt 1100 / Ct 3000` |
+| `GET` | `/api/v1/invoices` | Lister les factures (`?status=OPEN\|PARTIALLY_PAID\|PAID\|OVERPAID\|CANCELLED`) |
+| `GET` | `/api/v1/invoices/{id}` | Consulter les montants, le statut et la version `@Version` d'une facture |
+| `POST` | `/api/v1/invoices/{id}/cancel` | Annuler une facture `OPEN` et ajouter une écriture de contre-passation |
+| `GET` | `/api/v1/invoices/{id}/qrbill` | Générer la QR-facture SIX (`?format=PDF\|SVG&language=DE\|FR\|IT\|EN`) |
+| `POST` | `/api/v1/reconciliation/import` | Importer un fichier `camt.054.001.08` ou `camt.053.001.08` (`multipart/form-data`) |
+| `POST` | `/api/v1/reconciliation/import/xml` | Soumettre un corps XML ISO 20022 brut (`application/xml`) |
+| `GET` | `/api/v1/reconciliation/batches` | Lister les lots importés avec leur statut et compteurs de doublons |
+| `GET` | `/api/v1/reconciliation/manual-review` | Consulter la file des encaissements en attente et annulations signalées |
+| `POST` | `/api/v1/reconciliation/manual-review/{recordId}/allocate` | Affecter manuellement un montant en attente à une facture ouverte |
+| `POST` | `/api/v1/reconciliation/manual-review/{recordId}/acknowledge` | Acquitter un élément de revue sans solde en attente (ex. annulation bancaire) |
+| `GET` | `/api/v1/ledger/entries` | Lister les écritures immuables du grand livre |
+| `POST` | `/api/v1/ledger/entries/{entryId}/reverse` | Enregistrer une contre-passation inverse (protégée contre les doublons) |
+| `GET` | `/api/v1/ledger/trial-balance` | Calculer la balance de vérification PME en temps réel (`?currency=CHF\|EUR`) |
 
-## License
+## Licence
 
-MIT — see [LICENSE](LICENSE).
+MIT — voir [LICENSE](LICENSE).
