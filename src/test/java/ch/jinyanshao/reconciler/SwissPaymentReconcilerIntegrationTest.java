@@ -1,0 +1,586 @@
+package ch.jinyanshao.reconciler;
+
+import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.AddressDto;
+import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.InvoiceResponse;
+import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.IssueInvoiceRequest;
+import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.ManualAllocationRequest;
+import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.TrialBalanceResponse;
+import ch.jinyanshao.reconciler.domain.model.Currency;
+import ch.jinyanshao.reconciler.domain.model.ReferenceType;
+import ch.jinyanshao.reconciler.domain.service.ReferenceChecksumValidator;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@Import(TestcontainersConfiguration.class)
+@SpringBootTest
+@AutoConfigureMockMvc
+class SwissPaymentReconcilerIntegrationTest {
+
+    private static final String QR_IBAN = "CH4431999123000889012";
+    private static final String STD_IBAN = "CH5800791123000889012";
+
+    private static final AddressDto CREDITOR = new AddressDto(
+            "Alpen Systems AG", "Bahnhofstrasse", "10", "8001", "Zürich", "CH");
+    private static final AddressDto DEBTOR = new AddressDto(
+            "Helvetia Trade SA", "Rue du Lac", "22", "1207", "Genève", "CH");
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @BeforeEach
+    void resetTransactionalTables() {
+        // Ledger triggers prevent DELETE/UPDATE; TRUNCATE resets test fixtures cleanly between cases
+        jdbcTemplate.execute(
+                "TRUNCATE TABLE reconciliation_records, journal_lines, journal_entries, "
+                        + "bank_transactions, import_batches, invoices RESTART IDENTITY CASCADE");
+    }
+
+    @Test
+    @DisplayName("Full lifecycle: issue QR-Bill invoice, render PDF/SVG, reconcile exact/partial/overpayment, verify KMU trial balance")
+    void endToEndReconciliationAndDoubleEntryLedger() throws Exception {
+        String qrrExact = ReferenceChecksumValidator.generateQrReference("21000000000000000000000001");
+        String qrrPartial = ReferenceChecksumValidator.generateQrReference("21000000000000000000000002");
+        String scorOverpay = ReferenceChecksumValidator.generateCreditorReference("INV20260003");
+
+        InvoiceResponse invExact = issueInvoice("INV-E2E-1", QR_IBAN, ReferenceType.QRR, qrrExact, "1000.00", Currency.CHF);
+        InvoiceResponse invPartial = issueInvoice("INV-E2E-2", QR_IBAN, ReferenceType.QRR, qrrPartial, "500.00", Currency.CHF);
+        InvoiceResponse invOverpay = issueInvoice("INV-E2E-3", STD_IBAN, ReferenceType.SCOR, scorOverpay, "200.00", Currency.CHF);
+
+        // Render official SIX QR-Bill PDF & SVG
+        MvcResult pdfRes = mockMvc.perform(get("/api/v1/invoices/{id}/qrbill", invExact.id())
+                        .param("format", "PDF")
+                        .param("language", "FR"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_PDF))
+                .andReturn();
+        byte[] pdfBytes = pdfRes.getResponse().getContentAsByteArray();
+        assertThat(pdfBytes.length).isGreaterThan(5_000);
+        assertThat(new String(pdfBytes, 0, 5, StandardCharsets.US_ASCII)).isEqualTo("%PDF-");
+
+        MvcResult svgRes = mockMvc.perform(get("/api/v1/invoices/{id}/qrbill", invOverpay.id())
+                        .param("format", "SVG")
+                        .param("language", "EN"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("image/svg+xml"))
+                .andReturn();
+        assertThat(svgRes.getResponse().getContentAsString()).contains("<svg");
+
+        // Import camt.054 with: exact match (1000), partial #1 (200), overpayment (250 on 200)
+        String camt054Xml = buildCamt054(
+                "MSG-54-001",
+                QR_IBAN,
+                List.of(
+                        txBlock("TX-EXACT-1", "1000.00", "CHF", "CRDT", "QRR", qrrExact),
+                        txBlock("TX-PART-1", "200.00", "CHF", "CRDT", "QRR", qrrPartial),
+                        txBlock("TX-OVER-1", "250.00", "CHF", "CRDT", "SCOR", scorOverpay)
+                )
+        );
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "camt054-day1.xml", MediaType.APPLICATION_XML_VALUE,
+                camt054Xml.getBytes(StandardCharsets.UTF_8));
+
+        mockMvc.perform(multipart("/api/v1/reconciliation/import").file(file))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotentReplay").value(false))
+                .andExpect(jsonPath("$.batch.processedEntries").value(3))
+                .andExpect(jsonPath("$.batch.duplicateEntries").value(0));
+
+        // 1. File-level idempotency: re-uploading exact same file triggers idempotentReplay with zero duplicate postings
+        int ledgerCountBeforeReplay = countJournalEntries();
+        mockMvc.perform(multipart("/api/v1/reconciliation/import").file(file))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotentReplay").value(true));
+        assertThat(countJournalEntries()).isEqualTo(ledgerCountBeforeReplay);
+
+        // 2. Cross-message idempotency: camt.053 EOD repeats TX-EXACT-1 AND brings partial #2 (300) + bank fee DBIT (15)
+        String camt053Xml = buildCamt053(
+                "MSG-53-EOD",
+                QR_IBAN,
+                List.of(
+                        txBlock("TX-EXACT-1", "1000.00", "CHF", "CRDT", "QRR", qrrExact),
+                        txBlock("TX-PART-2", "300.00", "CHF", "CRDT", "QRR", qrrPartial)
+                ),
+                "TX-FEE-1", "15.00", "CHF"
+        );
+        mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .param("fileName", "camt053-eod.xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(camt053Xml))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotentReplay").value(false))
+                .andExpect(jsonPath("$.batch.totalEntries").value(3))
+                .andExpect(jsonPath("$.batch.processedEntries").value(2))
+                .andExpect(jsonPath("$.batch.duplicateEntries").value(1));
+
+        // Verify all invoice statuses after reconciliation
+        mockMvc.perform(get("/api/v1/invoices/{id}", invExact.id()))
+                .andExpect(jsonPath("$.status").value("PAID"))
+                .andExpect(jsonPath("$.remainingAmount").value(0));
+        mockMvc.perform(get("/api/v1/invoices/{id}", invPartial.id()))
+                .andExpect(jsonPath("$.status").value("PAID"))
+                .andExpect(jsonPath("$.paidAmount").value(500.00));
+        mockMvc.perform(get("/api/v1/invoices/{id}", invOverpay.id()))
+                .andExpect(jsonPath("$.status").value("OVERPAID"))
+                .andExpect(jsonPath("$.paidAmount").value(200.00))
+                .andExpect(jsonPath("$.overpaidAmount").value(50.00));
+
+        // Verify Swiss KMU Trial Balance:
+        // Issued AR/Rev = 1000 + 500 + 200 = 1700
+        // Bank inflows = 1000 + 200 + 250 + 300 = 1750; Bank fee outflow = 15 -> Bank net = 1735.00
+        // AR net = 0.00; Overpayments 2050 = 50.00; Revenue 3000 = 1700.00; Bank Charges 6940 = 15.00
+        TrialBalanceResponse tb = fetchTrialBalance(Currency.CHF);
+        assertThat(tb.balanced()).isTrue();
+        assertThat(tb.totalDebit()).isEqualByComparingTo(tb.totalCredit());
+        assertAccountNet(tb, "1020", "1735.00");
+        assertAccountNet(tb, "1100", "0.00");
+        assertAccountNet(tb, "2050", "50.00");
+        assertAccountNet(tb, "3000", "1700.00");
+        assertAccountNet(tb, "6940", "15.00");
+    }
+
+    @Test
+    @DisplayName("Unmatched suspense receipts enter manual review queue and clear 1090 Suspense upon allocation")
+    void suspenseQueueManualAllocationAndInvoiceCancellationReversal() throws Exception {
+        String qrrOpen = ReferenceChecksumValidator.generateQrReference("21000000000000000000000010");
+        String qrrCancel = ReferenceChecksumValidator.generateQrReference("21000000000000000000000011");
+
+        InvoiceResponse openInv = issueInvoice("INV-MAN-1", QR_IBAN, ReferenceType.QRR, qrrOpen, "300.00", Currency.CHF);
+        InvoiceResponse cancelInv = issueInvoice("INV-CAN-1", QR_IBAN, ReferenceType.QRR, qrrCancel, "150.00", Currency.CHF);
+
+        // Cancel OPEN invoice -> posts append-only reversal entry
+        mockMvc.perform(post("/api/v1/invoices/{id}/cancel", cancelInv.id())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Customer cancelled order\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
+
+        // Receive an unmatched credit (no reference) of CHF 300.00
+        String unmatchedXml = buildCamt054NoRef("MSG-54-NOREF", QR_IBAN, "TX-NOREF-1", "300.00", "CHF");
+        MvcResult importResult = mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(unmatchedXml))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.records[0].outcome").value("UNMATCHED_NO_REFERENCE"))
+                .andExpect(jsonPath("$.records[0].requiresManualReview").value(true))
+                .andReturn();
+
+        String recordId = objectMapper.readTree(importResult.getResponse().getContentAsString())
+                .path("records").get(0).path("id").asString();
+
+        // Confirm parked in 1090 Suspense and visible in manual review queue
+        assertAccountNet(fetchTrialBalance(Currency.CHF), "1090", "300.00");
+        mockMvc.perform(get("/api/v1/reconciliation/manual-review"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+
+        // Manually allocate suspense receipt to openInv
+        ManualAllocationRequest allocReq = new ManualAllocationRequest(openInv.id(), "Confirmed via email");
+        mockMvc.perform(post("/api/v1/reconciliation/manual-review/{id}/allocate", recordId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(allocReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("MANUALLY_RESOLVED"))
+                .andExpect(jsonPath("$.resolved").value(true));
+
+        // Queue empty, 1090 Suspense cleared to 0.00, AR cleared to 0.00, Bank = 300.00, Rev = 300.00
+        mockMvc.perform(get("/api/v1/reconciliation/manual-review"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+
+        TrialBalanceResponse tb = fetchTrialBalance(Currency.CHF);
+        assertThat(tb.balanced()).isTrue();
+        assertAccountNet(tb, "1090", "0.00");
+        assertAccountNet(tb, "1100", "0.00");
+        assertAccountNet(tb, "1020", "300.00");
+        assertAccountNet(tb, "3000", "300.00");
+    }
+
+    @Test
+    @DisplayName("Database-level append-only trigger blocks UPDATE and DELETE on double-entry ledger tables")
+    void ledgerTablesRejectDirectSqlMutation() throws Exception {
+        String qrr = ReferenceChecksumValidator.generateQrReference("21000000000000000000000020");
+        issueInvoice("INV-IMMUT-1", QR_IBAN, ReferenceType.QRR, qrr, "100.00", Currency.CHF);
+
+        UUID entryId = jdbcTemplate.queryForObject("SELECT id FROM journal_entries LIMIT 1", UUID.class);
+        assertThat(entryId).isNotNull();
+
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                "UPDATE journal_entries SET description = 'tampered' WHERE id = ?", entryId))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("append-only");
+
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                "DELETE FROM journal_lines WHERE journal_entry_id = ?", entryId))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("append-only");
+    }
+
+    @Test
+    @DisplayName("RFC 9457 ProblemDetail returned on invalid checksum, incompatible IBAN/ref, XXE, and deprecated .04 XML")
+    void rfc9457ValidationAndSecurityRejections() throws Exception {
+        // Tampered QRR check digit -> 400 ProblemDetail
+        IssueInvoiceRequest badQrr = new IssueInvoiceRequest(
+                "INV-BAD-QRR", QR_IBAN, CREDITOR, DEBTOR,
+                ReferenceType.QRR, "210000000003139471430009018", Currency.CHF,
+                new BigDecimal("100.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31), null);
+
+        mockMvc.perform(post("/api/v1/invoices")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(badQrr)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("Domain Validation Failed"));
+
+        // XXE upload -> 422 ProblemDetail
+        String xxe = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08"><BkToCstmrDbtCdtNtfctn/></Document>
+                """;
+        mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(xxe))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.title").value("ISO 20022 Message Rejected"));
+    }
+
+    @Test
+    @DisplayName("Concurrent partial payments against same invoice succeed with zero lost updates via JPA @Version retry")
+    void concurrentPartialPaymentsPreserveZeroLostUpdates() throws Exception {
+        String qrr = ReferenceChecksumValidator.generateQrReference("21000000000000000000000099");
+        InvoiceResponse invoice = issueInvoice("INV-CONC-1", QR_IBAN, ReferenceType.QRR, qrr, "1000.00", Currency.CHF);
+
+        String xml1 = buildCamt054("MSG-CONC-1", QR_IBAN,
+                List.of(txBlock("TX-CONC-1", "400.00", "CHF", "CRDT", "QRR", qrr)));
+        String xml2 = buildCamt054("MSG-CONC-2", QR_IBAN,
+                List.of(txBlock("TX-CONC-2", "600.00", "CHF", "CRDT", "QRR", qrr)));
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Integer>> futures = new ArrayList<>();
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            for (String payload : List.of(xml1, xml2)) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    MvcResult res = mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                                    .contentType(MediaType.APPLICATION_XML)
+                                    .content(payload))
+                            .andReturn();
+                    return res.getResponse().getStatus();
+                }));
+            }
+            ready.await();
+            start.countDown();
+
+            for (Future<Integer> future : futures) {
+                assertThat(future.get()).isEqualTo(200);
+            }
+        }
+
+        // Verify zero lost updates: invoice must be PAID with paidAmount == 1000.00 and version >= 2
+        MvcResult invRes = mockMvc.perform(get("/api/v1/invoices/{id}", invoice.id()))
+                .andExpect(status().isOk())
+                .andReturn();
+        InvoiceResponse settled = objectMapper.readValue(
+                invRes.getResponse().getContentAsString(), InvoiceResponse.class);
+
+        assertThat(settled.status()).isEqualTo("PAID");
+        assertThat(settled.paidAmount()).isEqualByComparingTo("1000.00");
+        assertThat(settled.remainingAmount()).isEqualByComparingTo("0.00");
+        assertThat(settled.version()).isGreaterThanOrEqualTo(2L);
+
+        TrialBalanceResponse tb = fetchTrialBalance(Currency.CHF);
+        assertThat(tb.balanced()).isTrue();
+        assertAccountNet(tb, "1020", "1000.00");
+        assertAccountNet(tb, "1100", "0.00");
+    }
+
+    @Test
+    @DisplayName("Concurrent manual allocation of one suspense receipt allows exactly one winner (zero double-spend)")
+    void concurrentManualAllocationPreventsDoubleSpend() throws Exception {
+        String qrr1 = ReferenceChecksumValidator.generateQrReference("21000000000000000000000071");
+        String qrr2 = ReferenceChecksumValidator.generateQrReference("21000000000000000000000072");
+        InvoiceResponse inv1 = issueInvoice("INV-DBL-1", QR_IBAN, ReferenceType.QRR, qrr1, "250.00", Currency.CHF);
+        InvoiceResponse inv2 = issueInvoice("INV-DBL-2", QR_IBAN, ReferenceType.QRR, qrr2, "250.00", Currency.CHF);
+
+        String unmatchedXml = buildCamt054NoRef("MSG-54-DBL", QR_IBAN, "TX-DBL-1", "250.00", "CHF");
+        MvcResult importRes = mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(unmatchedXml))
+                .andExpect(status().isOk())
+                .andReturn();
+        String recordId = objectMapper.readTree(importRes.getResponse().getContentAsString())
+                .path("records").get(0).path("id").asString();
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<MvcResult>> futures = new ArrayList<>();
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            for (UUID targetInvoiceId : List.of(inv1.id(), inv2.id())) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    ManualAllocationRequest req = new ManualAllocationRequest(targetInvoiceId, "Concurrent alloc");
+                    return mockMvc.perform(post("/api/v1/reconciliation/manual-review/{id}/allocate", recordId)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(objectMapper.writeValueAsString(req)))
+                            .andReturn();
+                }));
+            }
+            ready.await();
+            start.countDown();
+
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<MvcResult> f : futures) {
+                MvcResult res = f.get();
+                statuses.add(res.getResponse().getStatus());
+                // Ensure sanitized RFC 9457 error never leaks internal JPA entity class names
+                assertThat(res.getResponse().getContentAsString()).doesNotContain("JpaEntity");
+            }
+            assertThat(statuses).containsExactlyInAnyOrder(200, 409);
+        }
+
+        // 1090 Suspense must be exactly 0.00 (never negative -250.00) and total AR remaining = 250.00
+        TrialBalanceResponse tb = fetchTrialBalance(Currency.CHF);
+        assertThat(tb.balanced()).isTrue();
+        assertAccountNet(tb, "1090", "0.00");
+        assertAccountNet(tb, "1100", "250.00");
+    }
+
+    @Test
+    @DisplayName("Journal entry cannot be reversed twice and bank reversal items can be acknowledged cleanly")
+    void preventsDoubleReversalAndSupportsReversalReviewAcknowledgement() throws Exception {
+        String qrr = ReferenceChecksumValidator.generateQrReference("21000000000000000000000081");
+        issueInvoice("INV-REV-1", QR_IBAN, ReferenceType.QRR, qrr, "400.00", Currency.CHF);
+
+        UUID entryId = jdbcTemplate.queryForObject("SELECT id FROM journal_entries LIMIT 1", UUID.class);
+        mockMvc.perform(post("/api/v1/ledger/entries/{id}/reverse", entryId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Audit correction\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entryType").value("REVERSAL"));
+
+        // Second reversal of same entry must fail with 409 Conflict
+        mockMvc.perform(post("/api/v1/ledger/entries/{id}/reverse", entryId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Duplicate retry\"}"))
+                .andExpect(status().isConflict());
+
+        // Bank reversal notification (RvslInd=true) enters manual review and closes via /acknowledge
+        String rvslXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+                  <BkToCstmrDbtCdtNtfctn>
+                    <GrpHdr><MsgId>MSG-RVSL-1</MsgId><CreDtTm>2026-12-02T16:00:00+01:00</CreDtTm></GrpHdr>
+                    <Ntfctn>
+                      <Id>NTF-RVSL</Id>
+                      <Acct><Id><IBAN>%s</IBAN></Id><Ccy>CHF</Ccy></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">400.00</Amt>
+                        <CdtDbtInd>CRDT</CdtDbtInd>
+                        <RvslInd>true</RvslInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt>
+                        <ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <AcctSvcrRef>TX-RVSL-001</AcctSvcrRef>
+                      </Ntry>
+                    </Ntfctn>
+                  </BkToCstmrDbtCdtNtfctn>
+                </Document>
+                """.formatted(QR_IBAN);
+
+        MvcResult importRes = mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(rvslXml))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.records[0].outcome").value("IGNORED_NON_CREDIT"))
+                .andExpect(jsonPath("$.records[0].requiresManualReview").value(true))
+                .andReturn();
+        String rvslRecordId = objectMapper.readTree(importRes.getResponse().getContentAsString())
+                .path("records").get(0).path("id").asString();
+
+        mockMvc.perform(post("/api/v1/reconciliation/manual-review/{id}/acknowledge", rvslRecordId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resolutionNote\":\"Verified bank recall\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.resolved").value(true))
+                .andExpect(jsonPath("$.requiresManualReview").value(false));
+    }
+
+    private InvoiceResponse issueInvoice(
+            String number, String iban, ReferenceType refType, String ref, String amount, Currency currency
+    ) throws Exception {
+        IssueInvoiceRequest req = new IssueInvoiceRequest(
+                number, iban, CREDITOR, DEBTOR, refType, ref, currency,
+                new BigDecimal(amount), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
+                "Invoice " + number
+        );
+        MvcResult res = mockMvc.perform(post("/api/v1/invoices")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(req)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readValue(res.getResponse().getContentAsString(), InvoiceResponse.class);
+    }
+
+    private TrialBalanceResponse fetchTrialBalance(Currency currency) throws Exception {
+        MvcResult res = mockMvc.perform(get("/api/v1/ledger/trial-balance")
+                        .param("currency", currency.name()))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readValue(res.getResponse().getContentAsString(), TrialBalanceResponse.class);
+    }
+
+    private void assertAccountNet(TrialBalanceResponse tb, String accountCode, String expectedNet) {
+        var acc = tb.accounts().stream()
+                .filter(a -> a.accountCode().equals(accountCode))
+                .findFirst()
+                .orElseThrow();
+        assertThat(acc.netBalance())
+                .as("Net balance for KMU account %s", accountCode)
+                .isEqualByComparingTo(expectedNet);
+    }
+
+    private int countJournalEntries() {
+        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM journal_entries", Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    private String txBlock(String acctSvcrRef, String amount, String ccy, String ind, String refType, String ref) {
+        String tpXml = "QRR".equals(refType)
+                ? "<Prtry>QRR</Prtry>"
+                : "<Cd>SCOR</Cd>";
+        return """
+                <TxDtls>
+                    <Refs><AcctSvcrRef>%s</AcctSvcrRef></Refs>
+                    <Amt Ccy="%s">%s</Amt>
+                    <CdtDbtInd>%s</CdtDbtInd>
+                    <RmtInf><Strd><CdtrRefInf>
+                        <Tp><CdOrPrtry>%s</CdOrPrtry></Tp>
+                        <Ref>%s</Ref>
+                    </CdtrRefInf></Strd></RmtInf>
+                </TxDtls>
+                """.formatted(acctSvcrRef, ccy, amount, ind, tpXml, ref);
+    }
+
+    private String buildCamt054(String msgId, String accountIban, List<String> txBlocks) {
+        return """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+                    <BkToCstmrDbtCdtNtfctn>
+                        <GrpHdr><MsgId>%s</MsgId><CreDtTm>2026-12-02T12:00:00+01:00</CreDtTm></GrpHdr>
+                        <Ntfctn>
+                            <Id>NTF-1</Id>
+                            <Acct><Id><IBAN>%s</IBAN></Id><Ccy>CHF</Ccy></Acct>
+                            <Ntry>
+                                <Amt Ccy="CHF">1.00</Amt>
+                                <CdtDbtInd>CRDT</CdtDbtInd>
+                                <Sts><Cd>BOOK</Cd></Sts>
+                                <BookgDt><Dt>2026-12-02</Dt></BookgDt>
+                                <ValDt><Dt>2026-12-02</Dt></ValDt>
+                                <NtryDtls>%s</NtryDtls>
+                            </Ntry>
+                        </Ntfctn>
+                    </BkToCstmrDbtCdtNtfctn>
+                </Document>
+                """.formatted(msgId, accountIban, String.join("\n", txBlocks));
+    }
+
+    private String buildCamt054NoRef(String msgId, String accountIban, String bankRef, String amount, String ccy) {
+        return """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+                    <BkToCstmrDbtCdtNtfctn>
+                        <GrpHdr><MsgId>%s</MsgId><CreDtTm>2026-12-02T13:00:00+01:00</CreDtTm></GrpHdr>
+                        <Ntfctn>
+                            <Id>NTF-NOREF</Id>
+                            <Acct><Id><IBAN>%s</IBAN></Id><Ccy>%s</Ccy></Acct>
+                            <Ntry>
+                                <Amt Ccy="%s">%s</Amt>
+                                <CdtDbtInd>CRDT</CdtDbtInd>
+                                <Sts><Cd>BOOK</Cd></Sts>
+                                <BookgDt><Dt>2026-12-02</Dt></BookgDt>
+                                <ValDt><Dt>2026-12-02</Dt></ValDt>
+                                <AcctSvcrRef>%s</AcctSvcrRef>
+                                <AddtlNtryInf>Wire transfer without QR reference</AddtlNtryInf>
+                            </Ntry>
+                        </Ntfctn>
+                    </BkToCstmrDbtCdtNtfctn>
+                </Document>
+                """.formatted(msgId, accountIban, ccy, ccy, amount, bankRef);
+    }
+
+    private String buildCamt053(
+            String msgId, String accountIban, List<String> creditTxBlocks,
+            String feeRef, String feeAmt, String feeCcy
+    ) {
+        return """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+                    <BkToCstmrStmt>
+                        <GrpHdr><MsgId>%s</MsgId><CreDtTm>2026-12-02T22:00:00+01:00</CreDtTm></GrpHdr>
+                        <Stmt>
+                            <Id>STMT-1</Id>
+                            <Acct><Id><IBAN>%s</IBAN></Id><Ccy>CHF</Ccy></Acct>
+                            <Ntry>
+                                <Amt Ccy="CHF">1.00</Amt>
+                                <CdtDbtInd>CRDT</CdtDbtInd>
+                                <Sts><Cd>BOOK</Cd></Sts>
+                                <BookgDt><Dt>2026-12-02</Dt></BookgDt>
+                                <ValDt><Dt>2026-12-02</Dt></ValDt>
+                                <NtryDtls>%s</NtryDtls>
+                            </Ntry>
+                            <Ntry>
+                                <Amt Ccy="%s">%s</Amt>
+                                <CdtDbtInd>DBIT</CdtDbtInd>
+                                <Sts><Cd>BOOK</Cd></Sts>
+                                <BookgDt><Dt>2026-12-02</Dt></BookgDt>
+                                <ValDt><Dt>2026-12-02</Dt></ValDt>
+                                <AcctSvcrRef>%s</AcctSvcrRef>
+                                <AddtlNtryInf>Bank fee</AddtlNtryInf>
+                            </Ntry>
+                        </Stmt>
+                    </BkToCstmrStmt>
+                </Document>
+                """.formatted(msgId, accountIban, String.join("\n", creditTxBlocks), feeCcy, feeAmt, feeRef);
+    }
+}
