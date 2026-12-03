@@ -1,12 +1,22 @@
 # Swiss Payment Reconciler
 
+[![CI](https://github.com/JinyanShao/swiss-payment-reconciler/actions/workflows/ci.yml/badge.svg)](https://github.com/Jinyanshao/swiss-payment-reconciler/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-21%20LTS-007396?logo=openjdk&logoColor=white)](https://adoptium.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.3-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![ISO 20022](https://img.shields.io/badge/ISO%2020022-camt.054%20%2F%20camt.053%20v08-1F2937)](#iso-20022-et-standards-de-paiement-suisses)
+[![JaCoCo](https://img.shields.io/badge/Couverture%20lignes-89.3%25-16A34A)](#qualité-et-couverture-de-tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 J'ai développé ce service backend Java pour couvrir le cycle complet d'encaissement et de réconciliation bancaire en Suisse : émission de QR-factures conformes aux directives SIX, import d'avis intrajournaliers ISO 20022 (`camt.054.001.08`) et d'extraits de fin de journée (`camt.053.001.08`), lettrage automatique des créances clients et tenue d'un grand livre en partie double strictement immuable basé sur le plan comptable suisse PME.
+
+## Aperçu en action
+
+La séquence ci-dessous illustre le scénario réel de bout en bout exécuté sur PostgreSQL : création d'une facture QR (`CHF 1 250.00`), génération du bulletin PDF officiel, lettrage automatique d'un flux `camt.054.001.08`, blocage idempotent au second envoi (`idempotentReplay: true`) et contrôle de la balance de vérification équilibrée.
+
+![Démonstration de bout en bout : QR-facture, import camt.054, idempotence SHA-256 et grand livre](docs/media/demo-reconciliation.gif)
+
+> Version vidéo HD (MP4, 1200×676) : [docs/media/demo-reconciliation.mp4](docs/media/demo-reconciliation.mp4)
 
 ## Pourquoi j'ai construit ce projet
 
@@ -43,6 +53,8 @@ flowchart LR
 - **Génération de QR-factures** : j'utilise `net.codecrete.qrbill:qrbill-generator` pour produire les bulletins PDF et SVG officiels en DE, FR, IT et EN, en CHF ou en EUR.
 - **Sécurisation de l'import XML** : avant de confier un fichier à `pw-iso20022`, je borne le flux entrant à 5 Mo et j'exécute une pré-validation DOM qui bloque `DOCTYPE` et les entités externes (protection XXE et *Billion Laughs*), respecte l'encodage déclaré (y compris `ISO-8859-1`), ignore les écritures non comptabilisées (`PDNG` / `INFO`) et rejette les anciens schémas `.04` via des réponses RFC 9457 `ProblemDetail`.
 
+![Exemple de QR-facture suisse générée en français avec référence QRR et QR-IBAN](docs/media/qrbill-fr-sample.png)
+
 ### 3. Double idempotence et gestion de la concurrence
 
 - **Niveau lot (fichier)** : chaque fichier importé est identifié par son empreinte `SHA-256` et suit un cycle `IN_PROGRESS -> COMPLETED | FAILED`. Un fichier déjà traité est rejoué de façon idempotente sans double comptabilisation ; un lot en échec peut être relancé sans perdre les transactions restantes.
@@ -78,6 +90,12 @@ Cette commande lance les tests unitaires, les règles ArchUnit, les migrations F
 ./mvnw verify
 ```
 
+### Qualité et couverture de tests
+
+L'ensemble de la suite passe les 41 tests (ArchUnit, domaine, parseur ISO 20022, générateur QR-Bill et intégration Testcontainers PostgreSQL 16) avec une couverture de lignes globale de **89,3 %** et chaque package métier au-dessus du seuil de 85 %.
+
+![Rapport de couverture JaCoCo par package](docs/media/jacoco-coverage.png)
+
 ### Démarrer l'API avec PostgreSQL
 
 ```bash
@@ -100,6 +118,8 @@ Avec le service lancé en local, ce script crée une nouvelle facture CHF avec r
 ```
 
 ## Aperçu de l'API REST
+
+![Documentation interactive OpenAPI 3.1 dans Swagger UI](docs/media/swagger-ui.png)
 
 | Méthode | Endpoint | Rôle |
 | :--- | :--- | :--- |
