@@ -1,5 +1,7 @@
 # Swiss Payment Reconciler
 
+**🇫🇷 Français** | [🇬🇧 English](README.en.md)
+
 [![CI](https://github.com/JinyanShao/swiss-payment-reconciler/actions/workflows/ci.yml/badge.svg)](https://github.com/Jinyanshao/swiss-payment-reconciler/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-21%20LTS-007396?logo=openjdk&logoColor=white)](https://adoptium.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.3-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
@@ -30,6 +32,11 @@ La plupart des exemples de paiement s'arrêtent à la lecture d'un fichier XML o
 J'ai voulu concevoir une base de code Java 21 / Spring Boot 4 / PostgreSQL où ces règles métier sont modélisées explicitement dans le domaine et vérifiées sur une vraie base de données.
 
 ## Mes choix d'architecture
+
+Les décisions d'architecture clés sont documentées dans les ADR :
+- [ADR-001 : Grand livre en partie double immuable et triggers PostgreSQL](docs/adr/001-immutable-double-entry-ledger.md)
+- [ADR-002 : Double idempotence et verrouillage optimiste](docs/adr/002-dual-layer-idempotency-and-optimistic-locking.md)
+- [ADR-003 : Architecture hexagonale et garde-fous zéro flottant via ArchUnit](docs/adr/003-hexagonal-architecture-archunit-guards.md)
 
 ### 1. Cœur métier hexagonal contrôlé par ArchUnit
 
