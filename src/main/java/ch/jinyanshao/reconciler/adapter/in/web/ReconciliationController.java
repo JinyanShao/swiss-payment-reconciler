@@ -97,10 +97,10 @@ public class ReconciliationController {
     }
 
     @GetMapping("/manual-review")
-    @Operation(summary = "List unresolved unmatched receipts and flagged reversals")
+    @Operation(summary = "List unresolved unmatched receipts and flagged reversals with ranked invoice match suggestions")
     public List<ManualReviewItemResponse> listManualReviewQueue() {
         return manualResolutionService.listPendingManualReviews().stream()
-                .map(item -> ManualReviewItemResponse.fromDomain(item.record(), item.transaction()))
+                .map(ManualReviewItemResponse::fromDomain)
                 .toList();
     }
 

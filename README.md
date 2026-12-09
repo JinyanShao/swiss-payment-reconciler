@@ -131,7 +131,7 @@ Avec le service lancé en local, ce script crée une nouvelle facture CHF avec r
 | `POST` | `/api/v1/reconciliation/import` | Importer un fichier `camt.054.001.08` ou `camt.053.001.08` (`multipart/form-data`) |
 | `POST` | `/api/v1/reconciliation/import/xml` | Soumettre un corps XML ISO 20022 brut (`application/xml`) |
 | `GET` | `/api/v1/reconciliation/batches` | Lister les lots importés avec leur statut et compteurs de doublons |
-| `GET` | `/api/v1/reconciliation/manual-review` | Consulter la file des encaissements en attente et annulations signalées |
+| `GET` | `/api/v1/reconciliation/manual-review` | Consulter la file des encaissements en attente et annulations signalées, avec suggestions de lettrage classées par score de confiance |
 | `POST` | `/api/v1/reconciliation/manual-review/{recordId}/allocate` | Affecter manuellement un montant en attente à une facture ouverte |
 | `POST` | `/api/v1/reconciliation/manual-review/{recordId}/acknowledge` | Acquitter un élément de revue sans solde en attente (ex. annulation bancaire) |
 | `GET` | `/api/v1/ledger/entries` | Lister les écritures immuables du grand livre |

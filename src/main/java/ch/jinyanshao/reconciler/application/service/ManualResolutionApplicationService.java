@@ -10,13 +10,17 @@ import ch.jinyanshao.reconciler.domain.exception.DuplicateResourceException;
 import ch.jinyanshao.reconciler.domain.exception.ResourceNotFoundException;
 import ch.jinyanshao.reconciler.domain.model.BankTransaction;
 import ch.jinyanshao.reconciler.domain.model.Invoice;
+import ch.jinyanshao.reconciler.domain.model.InvoiceStatus;
 import ch.jinyanshao.reconciler.domain.model.JournalEntry;
 import ch.jinyanshao.reconciler.domain.model.JournalEntryType;
+import ch.jinyanshao.reconciler.domain.model.MatchingCandidate;
 import ch.jinyanshao.reconciler.domain.model.ReconciliationRecord;
+import ch.jinyanshao.reconciler.domain.service.InvoiceMatchingAdvisor;
 import ch.jinyanshao.reconciler.domain.service.LedgerPostingFactory;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -25,10 +29,13 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ManualResolutionApplicationService {
 
+    private static final int MAX_MATCH_SUGGESTIONS = 3;
+
     private final ReconciliationRepositoryPort reconciliationRepository;
     private final BankTransactionRepositoryPort bankTransactionRepository;
     private final InvoiceRepositoryPort invoiceRepository;
     private final LedgerRepositoryPort ledgerRepository;
+    private final InvoiceMatchingAdvisor matchingAdvisor;
     private final Clock clock;
 
     public ManualResolutionApplicationService(
@@ -36,23 +43,35 @@ public class ManualResolutionApplicationService {
             BankTransactionRepositoryPort bankTransactionRepository,
             InvoiceRepositoryPort invoiceRepository,
             LedgerRepositoryPort ledgerRepository,
+            InvoiceMatchingAdvisor matchingAdvisor,
             Clock clock
     ) {
         this.reconciliationRepository = reconciliationRepository;
         this.bankTransactionRepository = bankTransactionRepository;
         this.invoiceRepository = invoiceRepository;
         this.ledgerRepository = ledgerRepository;
+        this.matchingAdvisor = matchingAdvisor;
         this.clock = clock;
     }
 
     @Transactional(readOnly = true)
     public List<ManualReviewItem> listPendingManualReviews() {
-        return reconciliationRepository.findUnresolvedManualReviewQueue().stream()
+        List<ReconciliationRecord> queue = reconciliationRepository.findUnresolvedManualReviewQueue();
+        if (queue.isEmpty()) {
+            return List.of();
+        }
+        List<Invoice> payableInvoices = new ArrayList<>();
+        payableInvoices.addAll(invoiceRepository.findAll(InvoiceStatus.OPEN));
+        payableInvoices.addAll(invoiceRepository.findAll(InvoiceStatus.PARTIALLY_PAID));
+
+        return queue.stream()
                 .map(record -> {
                     BankTransaction tx = bankTransactionRepository.findById(record.bankTransactionId())
                             .orElseThrow(() -> new IllegalStateException(
                                     "Orphan reconciliation record missing bank transaction " + record.bankTransactionId()));
-                    return new ManualReviewItem(record, tx);
+                    List<MatchingCandidate> suggestions = matchingAdvisor.suggestMatches(
+                            record, tx, payableInvoices, MAX_MATCH_SUGGESTIONS);
+                    return new ManualReviewItem(record, tx, suggestions);
                 })
                 .toList();
     }

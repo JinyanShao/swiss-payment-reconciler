@@ -1,11 +1,13 @@
 package ch.jinyanshao.reconciler.adapter.in.web.dto;
 
+import ch.jinyanshao.reconciler.application.port.in.ManualReviewItem;
 import ch.jinyanshao.reconciler.domain.model.BankTransaction;
 import ch.jinyanshao.reconciler.domain.model.Currency;
 import ch.jinyanshao.reconciler.domain.model.ImportBatch;
 import ch.jinyanshao.reconciler.domain.model.Invoice;
 import ch.jinyanshao.reconciler.domain.model.JournalEntry;
 import ch.jinyanshao.reconciler.domain.model.JournalLine;
+import ch.jinyanshao.reconciler.domain.model.MatchingCandidate;
 import ch.jinyanshao.reconciler.domain.model.ReconciliationRecord;
 import ch.jinyanshao.reconciler.domain.model.ReferenceType;
 import ch.jinyanshao.reconciler.domain.model.StructuredAddress;
@@ -204,6 +206,30 @@ public final class ApiDtos {
     ) {
     }
 
+    public record MatchingCandidateResponse(
+            UUID invoiceId,
+            String invoiceNumber,
+            String debtorName,
+            Currency currency,
+            BigDecimal remainingAmount,
+            LocalDate dueDate,
+            int confidenceScore,
+            List<String> matchReasons
+    ) {
+        public static MatchingCandidateResponse fromDomain(MatchingCandidate candidate) {
+            return new MatchingCandidateResponse(
+                    candidate.invoiceId(),
+                    candidate.invoiceNumber(),
+                    candidate.debtorName(),
+                    candidate.currency(),
+                    candidate.remainingAmount(),
+                    candidate.dueDate(),
+                    candidate.confidenceScore(),
+                    candidate.matchReasons()
+            );
+        }
+    }
+
     public record ManualReviewItemResponse(
             ReconciliationRecordResponse record,
             UUID bankTransactionId,
@@ -213,9 +239,16 @@ public final class ApiDtos {
             BigDecimal amount,
             String rawReference,
             String debtorName,
-            String remittanceUnstructured
+            String remittanceUnstructured,
+            List<MatchingCandidateResponse> suggestions
     ) {
         public static ManualReviewItemResponse fromDomain(ReconciliationRecord rec, BankTransaction tx) {
+            return fromDomain(new ManualReviewItem(rec, tx, List.of()));
+        }
+
+        public static ManualReviewItemResponse fromDomain(ManualReviewItem item) {
+            ReconciliationRecord rec = item.record();
+            BankTransaction tx = item.transaction();
             return new ManualReviewItemResponse(
                     ReconciliationRecordResponse.fromDomain(rec),
                     tx.id(),
@@ -225,7 +258,8 @@ public final class ApiDtos {
                     tx.amount().amount(),
                     tx.rawReference(),
                     tx.debtorName(),
-                    tx.remittanceUnstructured()
+                    tx.remittanceUnstructured(),
+                    item.suggestions().stream().map(MatchingCandidateResponse::fromDomain).toList()
             );
         }
     }

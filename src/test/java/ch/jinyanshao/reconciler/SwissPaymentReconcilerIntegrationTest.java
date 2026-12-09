@@ -204,11 +204,15 @@ class SwissPaymentReconcilerIntegrationTest {
         String recordId = objectMapper.readTree(importResult.getResponse().getContentAsString())
                 .path("records").get(0).path("id").asString();
 
-        // Confirm parked in 1090 Suspense and visible in manual review queue
+        // Confirm parked in 1090 Suspense and visible in manual review queue with smart match suggestion
         assertAccountNet(fetchTrialBalance(Currency.CHF), "1090", "300.00");
         mockMvc.perform(get("/api/v1/reconciliation/manual-review"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(1));
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].suggestions.length()").value(1))
+                .andExpect(jsonPath("$[0].suggestions[0].invoiceId").value(openInv.id().toString()))
+                .andExpect(jsonPath("$[0].suggestions[0].invoiceNumber").value(openInv.invoiceNumber()))
+                .andExpect(jsonPath("$[0].suggestions[0].confidenceScore").value(org.hamcrest.Matchers.greaterThanOrEqualTo(50)));
 
         // Manually allocate suspense receipt to openInv
         ManualAllocationRequest allocReq = new ManualAllocationRequest(openInv.id(), "Confirmed via email");
