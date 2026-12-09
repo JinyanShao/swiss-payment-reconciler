@@ -14,11 +14,11 @@ A Java 21 / Spring Boot 4 backend service covering the end-to-end Swiss accounts
 
 ## Live Demo
 
-The sequence below shows the end-to-end flow running against PostgreSQL: creating a QR invoice (`CHF 1 250.00`), generating the official PDF payment slip, automatically settling a `camt.054.001.08` credit notification, blocking a duplicate upload idempotently (`idempotentReplay: true`), and verifying a balanced trial balance.
+The walkthrough below demonstrates the interactive workbench connected to PostgreSQL: seeding a Swiss SME dataset, inspecting live SIX QR-Bill SVGs, resolving `1090` suspense items, replaying `camt.054 → camt.053` duplicates, running a 2-thread `@Version` race (`200` vs `409`), blocking an XXE attack (`422`), and verifying a balanced trial balance.
 
-![End-to-end demo: QR-Bill, camt.054 import, SHA-256 idempotency, and double-entry ledger](docs/media/demo-reconciliation.gif)
+![Interactive Swiss Reconciler Workbench and ISO 20022 Chaos Sandbox](docs/media/demo-reconciliation.gif)
 
-> HD Video (MP4, 1200×676): [docs/media/demo-reconciliation.mp4](docs/media/demo-reconciliation.mp4)
+> HD Video (MP4, 1280×720): [docs/media/demo-reconciliation.mp4](docs/media/demo-reconciliation.mp4)
 
 ## Architecture & Engineering Decisions
 
@@ -88,6 +88,7 @@ docker compose up -d postgres
 ./mvnw spring-boot:run
 ```
 
+- **Interactive Workbench & Chaos Sandbox**: `http://localhost:8080/` (click **Démo Suisse** in the sidebar to seed a complete Swiss SME dataset)
 - Swagger UI: `http://localhost:8080/swagger-ui.html`
 - OpenAPI spec: `http://localhost:8080/v3/api-docs`
 - Health & metrics: `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`, `http://localhost:8080/actuator/prometheus`
@@ -97,6 +98,20 @@ docker compose up -d postgres
 ```bash
 ./scripts/demo.sh
 ```
+
+## Interactive Workbench & Chaos Sandbox
+
+The application serves a built-in Swiss reconciliation workbench (`src/main/resources/static/`) at `http://localhost:8080/`:
+
+- **Invoices & QR-Bill (Master-Detail)**: inspect receivables and render official SIX QR-Bill SVG/PDF slips (`FR` / `DE` / `IT` / `EN`) inline.
+- **ISO 20022 & Concurrency Simulator**: inject live `camt.054` / `camt.053` payloads (partial payment, overpayment, duplicate replay, XXE attack `422`) and run a 2-thread `@Version` race (`200 OK` vs `409 Conflict`).
+- **Ledger & Trial Balance**: real-time Swiss KMU trial balance (`DEBIT == CREDIT`) and append-only journal postings with `REVERSAL` support.
+
+![Master-detail invoices and live QR-Bill SVG inspector](docs/media/cockpit-invoices-qrbill.png)
+
+![ISO 20022 simulator and @Version concurrency race (200 vs 409)](docs/media/cockpit-simulator-race.png)
+
+![Swiss KMU trial balance and immutable journal postings](docs/media/cockpit-ledger-balance.png)
 
 ## REST API Overview
 
@@ -118,6 +133,8 @@ docker compose up -d postgres
 | `GET` | `/api/v1/ledger/entries` | List immutable general ledger entries |
 | `POST` | `/api/v1/ledger/entries/{entryId}/reverse` | Post an opposite-side reversal entry (supports `X-Actor` audit header) |
 | `GET` | `/api/v1/ledger/trial-balance` | Compute real-time Swiss KMU trial balance (`?currency=CHF\|EUR`) |
+| `POST` | `/api/v1/sandbox/seed` | Reset and seed a Swiss SME demo dataset (when `reconciler.sandbox.enabled=true`) |
+| `POST` | `/api/v1/sandbox/reset` | Clear transactional sandbox tables |
 
 ## License
 

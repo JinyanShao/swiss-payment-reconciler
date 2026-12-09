@@ -14,11 +14,11 @@ J'ai développé ce service backend Java pour couvrir le cycle complet d'encaiss
 
 ## Aperçu en action
 
-La séquence ci-dessous illustre le scénario réel de bout en bout exécuté sur PostgreSQL : création d'une facture QR (`CHF 1 250.00`), génération du bulletin PDF officiel, lettrage automatique d'un flux `camt.054.001.08`, blocage idempotent au second envoi (`idempotentReplay: true`) et contrôle de la balance de vérification équilibrée.
+La séquence ci-dessous illustre le cockpit interactif connecté à PostgreSQL : initialisation d'un jeu de données suisse, inspection en direct du bulletin QR-Bill SVG, gestion du compte d'attente `1090`, simulation de doublon `camt.054 → camt.053`, course critique `@Version` (`200` vs `409`), blocage XXE (`422`) et balance de vérification équilibrée.
 
-![Démonstration de bout en bout : QR-facture, import camt.054, idempotence SHA-256 et grand livre](docs/media/demo-reconciliation.gif)
+![Démonstration du cockpit et du simulateur ISO 20022 / Concurrence](docs/media/demo-reconciliation.gif)
 
-> Version vidéo HD (MP4, 1200×676) : [docs/media/demo-reconciliation.mp4](docs/media/demo-reconciliation.mp4)
+> Version vidéo HD (MP4, 1280×720) : [docs/media/demo-reconciliation.mp4](docs/media/demo-reconciliation.mp4)
 
 ## Pourquoi j'ai construit ce projet
 
@@ -112,6 +112,7 @@ docker compose up -d postgres
 
 Une fois le service démarré :
 
+- **Cockpit & Chaos Sandbox** : `http://localhost:8080/` (cliquez sur **Démo Suisse** dans la barre latérale pour initialiser un jeu de données complet)
 - Interface Swagger : `http://localhost:8080/swagger-ui.html`
 - Spécification OpenAPI : `http://localhost:8080/v3/api-docs`
 - Santé et métriques : `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`, `http://localhost:8080/actuator/prometheus` (métriques métier `reconciler.*` et traçabilité d'audit `X-Actor` sur les résolutions et contre-passations)
@@ -123,6 +124,20 @@ Avec le service lancé en local, ce script crée une nouvelle facture CHF avec r
 ```bash
 ./scripts/demo.sh
 ```
+
+## Cockpit interactif & Chaos Sandbox
+
+Le service embarque une interface d'exploitation et d'audit (`src/main/resources/static/`) directement servie sur `http://localhost:8080/` :
+
+- **Factures & QR-Bill (vue maître-détail)** : inspection des créances et rendu SVG/PDF SIX en temps réel (`FR` / `DE` / `IT` / `EN`).
+- **Simulateur ISO 20022 & Concurrence** : injection de flux `camt.054` / `camt.053` (acompte, trop-perçu, doublon, attaque XXE `422`) et course critique à 2 threads parallèles (`@Version` : `200 OK` vs `409 Conflict`).
+- **Journal & Balance PME** : balance de vérification en temps réel (`DÉBIT == CRÉDIT`) et écritures immuables avec contre-passation (`REVERSAL`).
+
+![Vue maître-détail des factures et aperçu QR-Bill SVG](docs/media/cockpit-invoices-qrbill.png)
+
+![Simulateur ISO 20022 et course critique @Version (200 vs 409)](docs/media/cockpit-simulator-race.png)
+
+![Balance suisse PME et journal comptable immuable](docs/media/cockpit-ledger-balance.png)
 
 ## Aperçu de l'API REST
 
@@ -144,6 +159,8 @@ Avec le service lancé en local, ce script crée une nouvelle facture CHF avec r
 | `GET` | `/api/v1/ledger/entries` | Lister les écritures immuables du grand livre |
 | `POST` | `/api/v1/ledger/entries/{entryId}/reverse` | Enregistrer une contre-passation inverse (protégée contre les doublons) |
 | `GET` | `/api/v1/ledger/trial-balance` | Calculer la balance de vérification PME en temps réel (`?currency=CHF\|EUR`) |
+| `POST` | `/api/v1/sandbox/seed` | Réinitialiser et charger un jeu de données suisse de démonstration (si `reconciler.sandbox.enabled=true`) |
+| `POST` | `/api/v1/sandbox/reset` | Vider les tables transactionnelles du sandbox |
 
 ## Licence
 

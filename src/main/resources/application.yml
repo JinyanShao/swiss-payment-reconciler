@@ -48,6 +48,8 @@ springdoc:
     operations-sorter: method
 
 reconciler:
+  sandbox:
+    enabled: ${SANDBOX_ENABLED:true}
   iso20022:
     max-payload-bytes: 5242880
   concurrency:

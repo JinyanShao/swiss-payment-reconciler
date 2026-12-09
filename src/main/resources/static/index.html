@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="light">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Swiss Payment Reconciler</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+    <div class="workbench">
+        <header class="mobile-bar">
+            <div class="brand-row">
+                <span class="brand-dot" aria-hidden="true"></span>
+                <span class="brand-name">Swiss Reconciler</span>
+            </div>
+            <button id="btn-mobile-menu" class="btn btn-sm" type="button">Menu</button>
+        </header>
+
+        <aside id="sidebar" class="sidebar" aria-label="Navigation">
+            <div class="sidebar-top">
+                <div class="brand-row">
+                    <span class="brand-dot" aria-hidden="true"></span>
+                    <div>
+                        <div class="brand-name">Swiss Reconciler</div>
+                        <div class="brand-sub mono">Helvetia Precision SA</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="sidebar-status">
+                <div class="status-row">
+                    <span class="status-label">Grand Livre</span>
+                    <span id="sidebar-balance-badge" class="mono status-ok">ÉQUILIBRÉ</span>
+                </div>
+                <div id="sidebar-balance-total" class="mono status-figure">CHF 0.00</div>
+            </div>
+
+            <nav class="side-nav">
+                <div class="nav-group-label">Comptabilité</div>
+                <button class="side-link is-active" data-view="invoices" type="button">
+                    <span>Factures &amp; QR-Bill</span>
+                    <span id="nav-count-invoices" class="nav-count mono">0</span>
+                </button>
+                <button class="side-link" data-view="suspense" type="button">
+                    <span>Compte d'attente 1090</span>
+                    <span id="nav-count-suspense" class="nav-count mono">0</span>
+                </button>
+                <button class="side-link" data-view="batches" type="button">
+                    <span>Lots ISO 20022</span>
+                    <span id="nav-count-batches" class="nav-count mono">0</span>
+                </button>
+                <button class="side-link" data-view="ledger" type="button">
+                    <span>Journal &amp; Balance</span>
+                    <span id="nav-count-entries" class="nav-count mono">0</span>
+                </button>
+
+                <div class="nav-group-label" style="margin-top: 20px;">Outils d'audit</div>
+                <button class="side-link" data-view="sandbox" type="button">
+                    <span>Simulateur ISO / Concurrence</span>
+                </button>
+            </nav>
+
+            <div class="sidebar-footer">
+                <div class="footer-actions">
+                    <button id="btn-seed" class="btn btn-primary btn-sm" type="button" style="flex:1">Démo Suisse</button>
+                    <button id="btn-reset" class="btn btn-sm" type="button">Vider</button>
+                </div>
+                <div class="footer-links">
+                    <button id="btn-theme" class="link-btn" type="button">Mode sombre</button>
+                    <a class="link-btn" href="/swagger-ui.html" target="_blank" rel="noopener">OpenAPI ↗</a>
+                </div>
+            </div>
+        </aside>
+
+        <main class="workspace">
+            <div id="toast-bar" class="toast-line" role="status" aria-live="polite" hidden></div>
+
+            <section id="view-invoices" class="view is-active">
+                <div class="view-bar">
+                    <div class="view-bar-left">
+                        <h1 class="view-title">Factures &amp; Bulletins QR-Bill</h1>
+                        <span id="invoices-summary" class="view-meta mono">0 ouvertes · CHF 0.00 à encaisser</span>
+                    </div>
+                    <div class="view-bar-right">
+                        <button id="btn-toggle-invoice-form" class="btn btn-sm" type="button">+ Émettre une facture</button>
+                    </div>
+                </div>
+
+                <form id="invoice-form" class="inline-drawer" hidden>
+                    <div class="drawer-grid">
+                        <label class="field">
+                            <span>N° Facture</span>
+                            <input type="text" name="invoiceNumber" required placeholder="INV-2026-205" />
+                        </label>
+                        <label class="field">
+                            <span>Référence SIX</span>
+                            <select name="referenceType">
+                                <option value="QRR">QRR (QR-IBAN + 27 chiffres)</option>
+                                <option value="SCOR">SCOR (IBAN + RFxx)</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            <span>Montant (CHF)</span>
+                            <input type="number" step="0.01" min="0.05" name="totalAmount" required value="950.00" />
+                        </label>
+                        <label class="field">
+                            <span>Débiteur</span>
+                            <input type="text" name="debtorName" required value="Manufacture Neuchâteloise SA" />
+                        </label>
+                        <label class="field">
+                            <span>Rue &amp; N°</span>
+                            <div class="split-2">
+                                <input type="text" name="debtorStreet" required value="Rue du Seyon" />
+                                <input type="text" name="debtorHouse" required value="12" />
+                            </div>
+                        </label>
+                        <label class="field">
+                            <span>NPA &amp; Localité</span>
+                            <div class="split-2">
+                                <input type="text" name="debtorZip" required value="2000" />
+                                <input type="text" name="debtorTown" required value="Neuchâtel" />
+                            </div>
+                        </label>
+                    </div>
+                    <div class="drawer-footer">
+                        <span class="mono muted-text">Créancier : Helvetia Precision SA, 1204 Genève · Comptabilisation auto 1100 / 3000</span>
+                        <div class="drawer-btns">
+                            <button id="btn-cancel-form" class="btn btn-sm" type="button">Annuler</button>
+                            <button type="submit" class="btn btn-primary btn-sm">Émettre</button>
+                        </div>
+                    </div>
+                </form>
+
+                <div class="master-detail">
+                    <div class="master-pane">
+                        <table class="ledger-table">
+                            <thead>
+                                <tr>
+                                    <th>N°</th>
+                                    <th>Débiteur</th>
+                                    <th>Réf.</th>
+                                    <th class="num">Total</th>
+                                    <th class="num">Encaissé</th>
+                                    <th>Statut</th>
+                                </tr>
+                            </thead>
+                            <tbody id="invoices-tbody"></tbody>
+                        </table>
+                    </div>
+
+                    <aside id="invoice-inspector" class="inspector-pane">
+                        <div class="inspector-empty muted-text">
+                            Sélectionnez une facture pour inspecter son bulletin QR-Bill officiel (SVG/PDF) et son état comptable.
+                        </div>
+                    </aside>
+                </div>
+            </section>
+
+            <section id="view-suspense" class="view">
+                <div class="view-bar">
+                    <div class="view-bar-left">
+                        <h1 class="view-title">Compte d'attente (1090) &amp; Anomalies</h1>
+                        <span class="view-meta mono">Classement automatique par InvoiceMatchingAdvisor</span>
+                    </div>
+                </div>
+                <div id="suspense-list" class="flat-list"></div>
+            </section>
+
+            <section id="view-batches" class="view">
+                <div class="view-bar">
+                    <div class="view-bar-left">
+                        <h1 class="view-title">Lots ISO 20022 importés</h1>
+                        <span class="view-meta mono">Déduplication par empreinte SHA-256 &amp; clé (account_iban, idempotency_key)</span>
+                    </div>
+                </div>
+                <div class="table-scroll">
+                <table class="ledger-table">
+                    <thead>
+                        <tr>
+                            <th>Fichier</th>
+                            <th>Type · MsgId</th>
+                            <th>IBAN Compte</th>
+                            <th>SHA-256</th>
+                            <th class="num">Traités / Doublons</th>
+                            <th>État</th>
+                        </tr>
+                    </thead>
+                    <tbody id="batches-tbody"></tbody>
+                </table>
+                </div>
+            </section>
+
+            <section id="view-ledger" class="view">
+                <div class="view-bar">
+                    <div class="view-bar-left">
+                        <h1 class="view-title">Journal &amp; Balance de vérification</h1>
+                        <span class="view-meta mono">Grand livre append-only · Triggers PostgreSQL BEFORE UPDATE OR DELETE</span>
+                    </div>
+                    <div class="view-bar-right">
+                        <div class="seg-control">
+                            <button class="seg-btn is-active" data-ccy="CHF" type="button">CHF</button>
+                            <button class="seg-btn" data-ccy="EUR" type="button">EUR</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="ledger-split">
+                    <div>
+                        <div class="pane-subhead">Balance suisse PME</div>
+                        <div class="table-scroll">
+                        <table class="ledger-table">
+                            <thead>
+                                <tr>
+                                    <th>Compte</th>
+                                    <th>Intitulé</th>
+                                    <th class="num">Débit</th>
+                                    <th class="num">Crédit</th>
+                                    <th class="num">Solde</th>
+                                </tr>
+                            </thead>
+                            <tbody id="trial-balance-tbody"></tbody>
+                            <tfoot id="trial-balance-tfoot"></tfoot>
+                        </table>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="pane-subhead">Écritures comptables (ordre chronologique inverse)</div>
+                        <div id="journal-list" class="journal-stream"></div>
+                    </div>
+                </div>
+            </section>
+
+            <section id="view-sandbox" class="view">
+                <div class="view-bar">
+                    <div class="view-bar-left">
+                        <h1 class="view-title">Simulateur ISO 20022 &amp; Concurrence</h1>
+                        <span class="view-meta mono">Injection XML réelle sur PostgreSQL · Verrou optimiste @Version</span>
+                    </div>
+                </div>
+
+                <div class="console-toolbar">
+                    <label class="toolbar-select">
+                        <span class="muted-text">Facture cible :</span>
+                        <select id="chaos-target-invoice"></select>
+                    </label>
+                    <div class="scenario-strip" role="group" aria-label="Scénarios">
+                        <button class="btn btn-sm" data-scenario="exact" type="button">Paiement exact</button>
+                        <button class="btn btn-sm" data-scenario="partial" type="button">Acompte 40%</button>
+                        <button class="btn btn-sm" data-scenario="overpayment" type="button">Trop-perçu +150</button>
+                        <button class="btn btn-sm" data-scenario="duplicate" type="button">Doublon camt.053</button>
+                        <button class="btn btn-sm" data-scenario="suspense" type="button">Sans QRR → 1090</button>
+                        <button class="btn btn-sm btn-danger-outline" data-scenario="xxe" type="button">Attaque XXE</button>
+                    </div>
+                </div>
+
+                <div class="race-strip">
+                    <div class="race-strip-info">
+                        <strong class="mono">@Version Race</strong>
+                        <span class="muted-text">Envoie 2 requêtes <code>POST /allocate</code> parallèles sur le premier suspens <code>1090</code>.</span>
+                    </div>
+                    <button id="btn-run-race" class="btn btn-primary btn-sm" type="button">Lancer course (2 threads)</button>
+                </div>
+                <div id="race-results" class="race-log" hidden></div>
+
+                <div class="console-split">
+                    <div class="console-pane">
+                        <div class="pane-bar">
+                            <span class="mono">PAYLOAD XML (camt.054 / camt.053)</span>
+                            <button id="btn-send-custom-xml" class="btn btn-sm" type="button">POST /import/xml</button>
+                        </div>
+                        <textarea id="chaos-xml-editor" class="code-area mono" spellcheck="false" aria-label="Éditeur XML"></textarea>
+                    </div>
+                    <div class="console-pane">
+                        <div class="pane-bar">
+                            <span class="mono">TRACE HTTP &amp; RÉPONSE SERVEUR</span>
+                            <span id="trace-status" class="mono muted-text">—</span>
+                        </div>
+                        <pre id="chaos-http-trace" class="trace-area mono">Choisissez un scénario ci-dessus pour exécuter un flux réel.</pre>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="/app.js"></script>
+</body>
+</html>
