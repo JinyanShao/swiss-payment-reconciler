@@ -16,4 +16,6 @@ public interface ReconciliationRepositoryPort {
     List<ReconciliationRecord> findByBatchId(UUID batchId);
 
     List<ReconciliationRecord> findUnresolvedManualReviewQueue();
+
+    long countUnresolvedManualReviewQueue();
 }

@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
@@ -108,10 +109,11 @@ public class ReconciliationController {
     @Operation(summary = "Manually allocate a suspense receipt to a target invoice")
     public ReconciliationRecordResponse allocateSuspense(
             @PathVariable UUID recordId,
+            @RequestHeader(value = "X-Actor", required = false) String actor,
             @Valid @RequestBody ManualAllocationRequest request
     ) {
         ReconciliationRecord resolved = manualResolutionService.allocateSuspenseToInvoice(
-                recordId, request.invoiceId(), request.resolutionNote());
+                recordId, request.invoiceId(), request.resolutionNote(), actor);
         return ReconciliationRecordResponse.fromDomain(resolved);
     }
 
@@ -119,10 +121,11 @@ public class ReconciliationController {
     @Operation(summary = "Acknowledge and close a non-suspense review item such as a bank reversal")
     public ReconciliationRecordResponse acknowledgeReview(
             @PathVariable UUID recordId,
+            @RequestHeader(value = "X-Actor", required = false) String actor,
             @Valid @RequestBody(required = false) AcknowledgeReviewRequest request
     ) {
         String note = request != null ? request.resolutionNote() : null;
-        ReconciliationRecord acknowledged = manualResolutionService.acknowledgeReviewItem(recordId, note);
+        ReconciliationRecord acknowledged = manualResolutionService.acknowledgeReviewItem(recordId, note, actor);
         return ReconciliationRecordResponse.fromDomain(acknowledged);
     }
 

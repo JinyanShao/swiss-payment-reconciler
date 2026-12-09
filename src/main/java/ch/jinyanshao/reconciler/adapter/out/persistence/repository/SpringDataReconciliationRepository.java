@@ -21,4 +21,6 @@ public interface SpringDataReconciliationRepository extends JpaRepository<Reconc
     List<ReconciliationRecordJpaEntity> findByBatchId(@Param("batchId") UUID batchId);
 
     List<ReconciliationRecordJpaEntity> findByRequiresManualReviewTrueAndResolvedFalseOrderByCreatedAtAsc();
+
+    long countByRequiresManualReviewTrueAndResolvedFalse();
 }

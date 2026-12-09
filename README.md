@@ -107,7 +107,7 @@ Une fois le service démarré :
 
 - Interface Swagger : `http://localhost:8080/swagger-ui.html`
 - Spécification OpenAPI : `http://localhost:8080/v3/api-docs`
-- Santé et métriques : `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`
+- Santé et métriques : `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`, `http://localhost:8080/actuator/prometheus` (métriques métier `reconciler.*` et traçabilité d'audit `X-Actor` sur les résolutions et contre-passations)
 
 ### Tester le scénario complet en une commande
 

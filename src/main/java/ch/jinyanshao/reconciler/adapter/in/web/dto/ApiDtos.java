@@ -145,7 +145,8 @@ public final class ApiDtos {
             boolean resolved,
             String resolutionNote,
             Instant createdAt,
-            Instant resolvedAt
+            Instant resolvedAt,
+            String resolvedBy
     ) {
         public static ReconciliationRecordResponse fromDomain(ReconciliationRecord r) {
             return new ReconciliationRecordResponse(
@@ -162,7 +163,8 @@ public final class ApiDtos {
                     r.resolved(),
                     r.resolutionNote(),
                     r.createdAt(),
-                    r.resolvedAt()
+                    r.resolvedAt(),
+                    r.resolvedBy()
             );
         }
     }
@@ -296,6 +298,7 @@ public final class ApiDtos {
             Currency currency,
             UUID reversalOfEntryId,
             Instant createdAt,
+            String createdBy,
             List<JournalLineResponse> lines
     ) {
         public static JournalEntryResponse fromDomain(JournalEntry entry) {
@@ -309,6 +312,7 @@ public final class ApiDtos {
                     entry.currency(),
                     entry.reversalOfEntryId(),
                     entry.createdAt(),
+                    entry.createdBy(),
                     entry.lines().stream().map(JournalLineResponse::fromDomain).toList()
             );
         }

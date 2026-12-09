@@ -17,6 +17,8 @@ import ch.jinyanshao.reconciler.domain.model.MatchingCandidate;
 import ch.jinyanshao.reconciler.domain.model.ReconciliationRecord;
 import ch.jinyanshao.reconciler.domain.service.InvoiceMatchingAdvisor;
 import ch.jinyanshao.reconciler.domain.service.LedgerPostingFactory;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -36,6 +38,7 @@ public class ManualResolutionApplicationService {
     private final InvoiceRepositoryPort invoiceRepository;
     private final LedgerRepositoryPort ledgerRepository;
     private final InvoiceMatchingAdvisor matchingAdvisor;
+    private final MeterRegistry meterRegistry;
     private final Clock clock;
 
     public ManualResolutionApplicationService(
@@ -44,6 +47,7 @@ public class ManualResolutionApplicationService {
             InvoiceRepositoryPort invoiceRepository,
             LedgerRepositoryPort ledgerRepository,
             InvoiceMatchingAdvisor matchingAdvisor,
+            MeterRegistry meterRegistry,
             Clock clock
     ) {
         this.reconciliationRepository = reconciliationRepository;
@@ -51,7 +55,15 @@ public class ManualResolutionApplicationService {
         this.invoiceRepository = invoiceRepository;
         this.ledgerRepository = ledgerRepository;
         this.matchingAdvisor = matchingAdvisor;
+        this.meterRegistry = meterRegistry;
         this.clock = clock;
+        Gauge.builder(
+                        "reconciler.manual_review.pending",
+                        reconciliationRepository,
+                        ReconciliationRepositoryPort::countUnresolvedManualReviewQueue
+                )
+                .description("Current number of unresolved reconciliation items awaiting manual review")
+                .register(meterRegistry);
     }
 
     @Transactional(readOnly = true)
@@ -81,6 +93,16 @@ public class ManualResolutionApplicationService {
             UUID reconciliationRecordId,
             UUID targetInvoiceId,
             String resolutionNote
+    ) {
+        return allocateSuspenseToInvoice(reconciliationRecordId, targetInvoiceId, resolutionNote, null);
+    }
+
+    @Transactional
+    public ReconciliationRecord allocateSuspenseToInvoice(
+            UUID reconciliationRecordId,
+            UUID targetInvoiceId,
+            String resolutionNote,
+            String actor
     ) {
         ReconciliationRecord record = reconciliationRepository.findById(reconciliationRecordId)
                 .orElseThrow(() -> new ResourceNotFoundException(
@@ -126,14 +148,26 @@ public class ManualResolutionApplicationService {
                 application.appliedToReceivable(),
                 application.overpaymentPortion(),
                 note,
-                now
+                now,
+                actor
         );
         // Optimistic lock (@Version) on reconciliation_records prevents concurrent double-allocation
-        return reconciliationRepository.save(resolvedRecord);
+        ReconciliationRecord saved = reconciliationRepository.save(resolvedRecord);
+        meterRegistry.counter("reconciler.manual_review.resolved", "action", "allocate").increment();
+        return saved;
     }
 
     @Transactional
     public ReconciliationRecord acknowledgeReviewItem(UUID reconciliationRecordId, String resolutionNote) {
+        return acknowledgeReviewItem(reconciliationRecordId, resolutionNote, null);
+    }
+
+    @Transactional
+    public ReconciliationRecord acknowledgeReviewItem(
+            UUID reconciliationRecordId,
+            String resolutionNote,
+            String actor
+    ) {
         ReconciliationRecord record = reconciliationRepository.findById(reconciliationRecordId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Reconciliation record not found: " + reconciliationRecordId));
@@ -150,11 +184,18 @@ public class ManualResolutionApplicationService {
         String note = (resolutionNote == null || resolutionNote.isBlank())
                 ? "Reviewed and acknowledged by finance operator"
                 : resolutionNote.trim();
-        return reconciliationRepository.save(record.markAcknowledged(note, clock.instant()));
+        ReconciliationRecord saved = reconciliationRepository.save(record.markAcknowledged(note, clock.instant(), actor));
+        meterRegistry.counter("reconciler.manual_review.resolved", "action", "acknowledge").increment();
+        return saved;
     }
 
     @Transactional
     public JournalEntry reverseJournalEntry(UUID journalEntryId, String reason) {
+        return reverseJournalEntry(journalEntryId, reason, null);
+    }
+
+    @Transactional
+    public JournalEntry reverseJournalEntry(UUID journalEntryId, String reason, String actor) {
         JournalEntry original = ledgerRepository.findById(journalEntryId)
                 .orElseThrow(() -> new ResourceNotFoundException("Journal entry not found: " + journalEntryId));
         if (original.entryType() == JournalEntryType.REVERSAL) {
@@ -165,7 +206,9 @@ public class ManualResolutionApplicationService {
                     "Journal entry %s has already been reversed".formatted(journalEntryId));
         }
         Instant now = clock.instant();
-        JournalEntry reversal = original.createReversal(LocalDate.now(clock), reason, now);
-        return ledgerRepository.save(reversal);
+        JournalEntry reversal = original.createReversal(LocalDate.now(clock), reason, now, actor);
+        JournalEntry saved = ledgerRepository.save(reversal);
+        meterRegistry.counter("reconciler.ledger.reversals").increment();
+        return saved;
     }
 }

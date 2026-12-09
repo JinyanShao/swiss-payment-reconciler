@@ -68,6 +68,11 @@ public class ReconciliationJpaAdapter implements ReconciliationRepositoryPort {
                 .toList();
     }
 
+    @Override
+    public long countUnresolvedManualReviewQueue() {
+        return repository.countByRequiresManualReviewTrueAndResolvedFalse();
+    }
+
     private ReconciliationRecordJpaEntity toEntity(ReconciliationRecord record, Long version) {
         return new ReconciliationRecordJpaEntity(
                 record.id(),
@@ -84,6 +89,7 @@ public class ReconciliationJpaAdapter implements ReconciliationRepositoryPort {
                 record.resolutionNote(),
                 record.createdAt(),
                 record.resolvedAt(),
+                record.resolvedBy(),
                 version
         );
     }
@@ -104,6 +110,7 @@ public class ReconciliationJpaAdapter implements ReconciliationRepositoryPort {
                 entity.getResolutionNote(),
                 entity.getCreatedAt(),
                 entity.getResolvedAt(),
+                entity.getResolvedBy(),
                 entity.getVersion() != null ? entity.getVersion() : 0L
         );
     }

@@ -25,6 +25,7 @@ public record JournalEntry(
         Currency currency,
         UUID reversalOfEntryId,
         Instant createdAt,
+        String createdBy,
         List<JournalLine> lines
 ) {
 
@@ -40,6 +41,7 @@ public record JournalEntry(
         Objects.requireNonNull(postingDate, "postingDate must not be null");
         Objects.requireNonNull(currency, "currency must not be null");
         Objects.requireNonNull(createdAt, "createdAt must not be null");
+        createdBy = normalizeActor(createdBy);
         if (lines == null || lines.size() < 2) {
             throw new LedgerImbalanceException("Double-entry journal entry requires at least two lines");
         }
@@ -68,6 +70,22 @@ public record JournalEntry(
         }
     }
 
+    public JournalEntry(
+            UUID id,
+            Long entryNumber,
+            JournalEntryType entryType,
+            String referenceId,
+            String description,
+            LocalDate postingDate,
+            Currency currency,
+            UUID reversalOfEntryId,
+            Instant createdAt,
+            List<JournalLine> lines
+    ) {
+        this(id, entryNumber, entryType, referenceId, description, postingDate, currency,
+                reversalOfEntryId, createdAt, "system", lines);
+    }
+
     public static JournalEntry create(
             JournalEntryType entryType,
             String referenceId,
@@ -91,10 +109,14 @@ public record JournalEntry(
         );
     }
 
+    public JournalEntry createReversal(LocalDate reversalDate, String reason, Instant now) {
+        return createReversal(reversalDate, reason, now, "api-operator");
+    }
+
     /**
      * Generates an immutable opposite-side reversal entry referencing this journal entry.
      */
-    public JournalEntry createReversal(LocalDate reversalDate, String reason, Instant now) {
+    public JournalEntry createReversal(LocalDate reversalDate, String reason, Instant now, String actor) {
         if (reason == null || reason.isBlank()) {
             throw new DomainValidationException("Reversal reason must not be blank");
         }
@@ -117,8 +139,17 @@ public record JournalEntry(
                 currency,
                 this.id,
                 now,
+                normalizeActor(actor),
                 reversedLines
         );
+    }
+
+    private static String normalizeActor(String actor) {
+        if (actor == null || actor.isBlank()) {
+            return "system";
+        }
+        String trimmed = actor.trim();
+        return trimmed.length() <= 120 ? trimmed : trimmed.substring(0, 120);
     }
 
     private static String truncate(String value, int maxLen) {

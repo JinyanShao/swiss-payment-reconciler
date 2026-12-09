@@ -214,14 +214,16 @@ class SwissPaymentReconcilerIntegrationTest {
                 .andExpect(jsonPath("$[0].suggestions[0].invoiceNumber").value(openInv.invoiceNumber()))
                 .andExpect(jsonPath("$[0].suggestions[0].confidenceScore").value(org.hamcrest.Matchers.greaterThanOrEqualTo(50)));
 
-        // Manually allocate suspense receipt to openInv
+        // Manually allocate suspense receipt to openInv with explicit X-Actor audit header
         ManualAllocationRequest allocReq = new ManualAllocationRequest(openInv.id(), "Confirmed via email");
         mockMvc.perform(post("/api/v1/reconciliation/manual-review/{id}/allocate", recordId)
+                        .header("X-Actor", "alice.finance")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(allocReq)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.outcome").value("MANUALLY_RESOLVED"))
-                .andExpect(jsonPath("$.resolved").value(true));
+                .andExpect(jsonPath("$.resolved").value(true))
+                .andExpect(jsonPath("$.resolvedBy").value("alice.finance"));
 
         // Queue empty, 1090 Suspense cleared to 0.00, AR cleared to 0.00, Bank = 300.00, Rev = 300.00
         mockMvc.perform(get("/api/v1/reconciliation/manual-review"))
@@ -443,11 +445,13 @@ class SwissPaymentReconcilerIntegrationTest {
                 .path("records").get(0).path("id").asString();
 
         mockMvc.perform(post("/api/v1/reconciliation/manual-review/{id}/acknowledge", rvslRecordId)
+                        .header("X-Actor", "bob.controller")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"resolutionNote\":\"Verified bank recall\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.resolved").value(true))
-                .andExpect(jsonPath("$.requiresManualReview").value(false));
+                .andExpect(jsonPath("$.requiresManualReview").value(false))
+                .andExpect(jsonPath("$.resolvedBy").value("bob.controller"));
     }
 
     private InvoiceResponse issueInvoice(

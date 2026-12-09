@@ -49,6 +49,9 @@ public class JournalEntryJpaEntity {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "created_by", nullable = false, length = 120, updatable = false)
+    private String createdBy;
+
     @OneToMany(mappedBy = "journalEntry", cascade = CascadeType.PERSIST, fetch = FetchType.EAGER)
     @OrderBy("accountCode ASC, entrySide ASC")
     private List<JournalLineJpaEntity> lines = new ArrayList<>();
@@ -64,7 +67,8 @@ public class JournalEntryJpaEntity {
             LocalDate postingDate,
             String currency,
             UUID reversalOfEntryId,
-            Instant createdAt
+            Instant createdAt,
+            String createdBy
     ) {
         this.id = id;
         this.entryType = entryType;
@@ -74,6 +78,7 @@ public class JournalEntryJpaEntity {
         this.currency = currency;
         this.reversalOfEntryId = reversalOfEntryId;
         this.createdAt = createdAt;
+        this.createdBy = createdBy;
     }
 
     public void addLine(JournalLineJpaEntity line) {
@@ -90,5 +95,6 @@ public class JournalEntryJpaEntity {
     public String getCurrency() { return currency; }
     public UUID getReversalOfEntryId() { return reversalOfEntryId; }
     public Instant getCreatedAt() { return createdAt; }
+    public String getCreatedBy() { return createdBy; }
     public List<JournalLineJpaEntity> getLines() { return lines; }
 }

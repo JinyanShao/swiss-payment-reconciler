@@ -49,7 +49,8 @@ public class LedgerJpaAdapter implements LedgerRepositoryPort {
                 entry.postingDate(),
                 entry.currency().name(),
                 entry.reversalOfEntryId(),
-                entry.createdAt()
+                entry.createdAt(),
+                entry.createdBy()
         );
         for (JournalLine line : entry.lines()) {
             entity.addLine(new JournalLineJpaEntity(
@@ -160,6 +161,7 @@ public class LedgerJpaAdapter implements LedgerRepositoryPort {
                 currency,
                 entity.getReversalOfEntryId(),
                 entity.getCreatedAt(),
+                entity.getCreatedBy(),
                 lines
         );
     }

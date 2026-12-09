@@ -56,6 +56,9 @@ public class ReconciliationRecordJpaEntity {
     @Column(name = "resolved_at")
     private Instant resolvedAt;
 
+    @Column(name = "resolved_by", length = 120)
+    private String resolvedBy;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
@@ -78,6 +81,7 @@ public class ReconciliationRecordJpaEntity {
             String resolutionNote,
             Instant createdAt,
             Instant resolvedAt,
+            String resolvedBy,
             Long version
     ) {
         this.id = id;
@@ -94,6 +98,7 @@ public class ReconciliationRecordJpaEntity {
         this.resolutionNote = resolutionNote;
         this.createdAt = createdAt;
         this.resolvedAt = resolvedAt;
+        this.resolvedBy = resolvedBy;
         this.version = version;
     }
 
@@ -111,5 +116,6 @@ public class ReconciliationRecordJpaEntity {
     public String getResolutionNote() { return resolutionNote; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getResolvedAt() { return resolvedAt; }
+    public String getResolvedBy() { return resolvedBy; }
     public Long getVersion() { return version; }
 }
