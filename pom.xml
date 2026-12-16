@@ -22,7 +22,7 @@
         <maven.compiler.release>21</maven.compiler.release>
         <qrbill-generator.version>3.4.0</qrbill-generator.version>
         <prowide-iso20022.version>SRU2025-10.4.1</prowide-iso20022.version>
-        <springdoc-openapi.version>3.2.1</springdoc-openapi.version>
+        <springdoc-openapi.version>3.3.0</springdoc-openapi.version>
         <archunit.version>1.5.1</archunit.version>
         <jacoco.version>0.8.16</jacoco.version>
     </properties>
