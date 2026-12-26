@@ -7,7 +7,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.3-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![ISO 20022](https://img.shields.io/badge/ISO%2020022-camt.054%20%2F%20camt.053%20v08-1F2937)](#iso-20022-and-swiss-payment-standards)
-[![JaCoCo](https://img.shields.io/badge/Line%20Coverage-89.3%25-16A34A)](#quality-and-test-coverage)
+[![JaCoCo](https://img.shields.io/badge/Line%20Coverage-89.6%25-16A34A)](#quality-and-test-coverage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A Java 21 / Spring Boot 4 backend service covering the end-to-end Swiss accounts-receivable and bank reconciliation lifecycle: SIX-compliant QR-Bill generation, ISO 20022 intraday (`camt.054.001.08`) and end-of-day (`camt.053.001.08`) ingestion, deterministic receivable matching with smart manual-review suggestions, and an append-only double-entry general ledger modeled on the Swiss SME chart of accounts (Kontenrahmen KMU).
@@ -53,9 +53,9 @@ flowchart LR
 
 ### 3. Dual-Layer Idempotency, Concurrency & Smart Manual Review
 
-- **Batch-level**: `SHA-256` payload fingerprinting (`IN_PROGRESS -> COMPLETED | FAILED`) replays completed uploads idempotently and allows safe recovery of failed batches.
+- **Batch-level**: `SHA-256` payload fingerprinting (`IN_PROGRESS -> COMPLETED | FAILED`) replays completed uploads idempotently. Retrying a `FAILED` batch performs an atomic CAS claim (`UPDATE ... SET status = 'IN_PROGRESS' WHERE id = :id AND status = 'FAILED'`) after XML parsing, recomputes `processed_entries` / `duplicate_entries` deterministically, and deduplicates repeated transactions within the same file.
 - **Transaction-level**: Unique `(account_iban, idempotency_key)` prevents double-posting when a credit appears in `camt.054` intraday and again in `camt.053` end-of-day.
-- **Optimistic locking**: `@Version` on `invoices` and `reconciliation_records` with `REQUIRES_NEW` per-transaction boundaries and bounded jittered retries; concurrent manual allocations allow only one winner (`200` vs `409`).
+- **Optimistic locking & metrics**: `@Version` on `invoices` and `reconciliation_records` with `REQUIRES_NEW` per-transaction boundaries and bounded jittered attempts (`optimistic-lock-max-retries: 5` total attempts by default: 1 initial + 4 retries). Micrometer tracks `reconciler.optimistic_lock.conflicts`, `.retries`, and `.exhausted` separately (`conflicts == retries + exhausted`). Manual allocations fail fast with `409 Conflict` without blind auto-retry so operators re-confirm against fresh invoice and `1090` suspense state.
 - **Smart matching suggestions**: `InvoiceMatchingAdvisor` scores open/partially-paid invoices (`0–100`) by exact/partial amount, normalized debtor name overlap, invoice number hints in remittance text, and payment window proximity.
 
 ### 4. Immutable Double-Entry Ledger, Audit & Observability
@@ -78,6 +78,10 @@ Runs unit tests, ArchUnit rules, Flyway migrations against a real PostgreSQL 16 
 ```bash
 ./mvnw verify
 ```
+
+### Quality and Test Coverage
+
+In GitHub Actions CI, **54 executed tests** (57 discovered; 3 opt-in PostgreSQL 16 matrix suites gated behind `-Dpg16.lab=true` are skipped by default) pass with zero failures across ArchUnit, domain, ISO 20022 parser, QR-Bill generator, and real PostgreSQL 16 Testcontainers integration tests including deterministic barrier-based concurrency checks. JaCoCo line coverage is **89.6%** (`2,004 / 2,237` lines; branch coverage: `66.1%`), with core packages above the 85% gate (`application.service`: 88.9%, `domain.model`: 86.4%, `domain.service`: 93.3%).
 
 ![JaCoCo package coverage report](docs/media/jacoco-coverage.png)
 
