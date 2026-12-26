@@ -49,7 +49,7 @@ springdoc:
 
 reconciler:
   sandbox:
-    enabled: ${SANDBOX_ENABLED:true}
+    enabled: ${SANDBOX_ENABLED:false}
   iso20022:
     max-payload-bytes: 5242880
   concurrency:
