@@ -7,7 +7,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.3-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![ISO 20022](https://img.shields.io/badge/ISO%2020022-camt.054%20%2F%20camt.053%20v08-1F2937)](#iso-20022-et-standards-de-paiement-suisses)
-[![JaCoCo](https://img.shields.io/badge/Couverture%20lignes-89.3%25-16A34A)](#qualité-et-couverture-de-tests)
+[![JaCoCo](https://img.shields.io/badge/Couverture%20lignes-89.6%25-16A34A)](#qualité-et-couverture-de-tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 J'ai développé ce service backend Java pour couvrir le cycle complet d'encaissement et de réconciliation bancaire en Suisse : émission de QR-factures conformes aux directives SIX, import d'avis intrajournaliers ISO 20022 (`camt.054.001.08`) et d'extraits de fin de journée (`camt.053.001.08`), lettrage automatique des créances clients et tenue d'un grand livre en partie double strictement immuable basé sur le plan comptable suisse PME.
@@ -64,9 +64,9 @@ flowchart LR
 
 ### 3. Double idempotence et gestion de la concurrence
 
-- **Niveau lot (fichier)** : chaque fichier importé est identifié par son empreinte `SHA-256` et suit un cycle `IN_PROGRESS -> COMPLETED | FAILED`. Un fichier déjà traité est rejoué de façon idempotente sans double comptabilisation ; un lot en échec peut être relancé sans perdre les transactions restantes.
+- **Niveau lot (fichier)** : chaque fichier importé est identifié par son empreinte `SHA-256` et suit un cycle `IN_PROGRESS -> COMPLETED | FAILED`. Un fichier déjà traité est rejoué de façon idempotente sans double comptabilisation ; la reprise d'un lot `FAILED` passe par une prise de contrôle atomique CAS (`UPDATE ... SET status = 'IN_PROGRESS' WHERE id = :id AND status = 'FAILED'`) après analyse XML, avec recalcul déterministe des compteurs (`processed_entries` / `duplicate_entries`) et déduplication intra-lot.
 - **Niveau transaction (inter-messages)** : chaque mouvement est protégé par une contrainte unique `(account_iban, idempotency_key)` par compte. Ainsi, un crédit reçu en `camt.054` puis repris dans le `camt.053` du soir est ignoré comme doublon, tandis que plusieurs transactions distinctes au sein d'une écriture groupée `<Ntry>` ne peuvent pas entrer en collision sur une référence de lot commune.
-- **Verrouillage optimiste** : `invoices` et `reconciliation_records` portent chacun une colonne `@Version`. Chaque transaction bancaire est traitée dans sa propre frontière transactionnelle `REQUIRES_NEW` avec relance bornée + *jitter* afin d'éviter toute perte de mise à jour lors de paiements partiels simultanés, tandis que deux affectations manuelles concurrentes sur un même montant en attente n'autorisent qu'un seul gagnant (`200` contre `409`).
+- **Verrouillage optimiste & métriques** : `invoices` et `reconciliation_records` portent chacun une colonne `@Version`. Chaque transaction bancaire est traitée dans sa propre frontière `REQUIRES_NEW` avec jusqu'à 5 tentatives bornées par défaut (1 initiale + 4 relances avec *jitter*), en exposant séparément `reconciler.optimistic_lock.conflicts`, `.retries` et `.exhausted` (`conflicts == retries + exhausted`). Sur l'affectation manuelle, les conflits `409 Conflict` échouent rapidement sans relance aveugle afin que l'opérateur revalide l'état courant de la facture et du compte d'attente `1090`.
 
 ### 4. Grand livre en partie double immuable (Plan comptable suisse PME)
 
@@ -99,7 +99,7 @@ Cette commande lance les tests unitaires, les règles ArchUnit, les migrations F
 
 ### Qualité et couverture de tests
 
-L'ensemble de la suite passe les 41 tests (ArchUnit, domaine, parseur ISO 20022, générateur QR-Bill et intégration Testcontainers PostgreSQL 16) avec une couverture de lignes globale de **89,3 %** et chaque package métier au-dessus du seuil de 85 %.
+En CI GitHub Actions, **54 tests exécutés** (sur 57 découverts ; 3 bancs de matrice PostgreSQL 16 opt-in via `-Dpg16.lab=true` sont ignorés par défaut) passent sans échec (ArchUnit, domaine, parseur ISO 20022, générateur QR-Bill et intégration Testcontainers PostgreSQL 16 incluant des tests de concurrence à barrière déterministe). La couverture de lignes globale mesurée par JaCoCo atteint **89,6 %** (`2 004 / 2 237` lignes ; branches : `66,1 %`), avec chaque package cœur au-dessus de 85 % (`application.service` : 88,9 %, `domain.model` : 86,4 %, `domain.service` : 93,3 %).
 
 ![Rapport de couverture JaCoCo par package](docs/media/jacoco-coverage.png)
 

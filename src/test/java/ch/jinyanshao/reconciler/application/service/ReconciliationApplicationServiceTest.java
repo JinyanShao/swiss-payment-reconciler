@@ -50,9 +50,10 @@ class ReconciliationApplicationServiceTest {
     private final BankTransactionRepositoryPort txRepo = mock(BankTransactionRepositoryPort.class);
     private final ReconciliationRepositoryPort reconRepo = mock(ReconciliationRepositoryPort.class);
     private final ReconciliationTransactionProcessor processor = mock(ReconciliationTransactionProcessor.class);
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private final ReconciliationApplicationService service = new ReconciliationApplicationService(
             parser, batchRepo, txRepo, reconRepo, processor,
-            new SimpleMeterRegistry(), Clock.fixed(NOW, ZoneOffset.UTC), 2
+            meterRegistry, Clock.fixed(NOW, ZoneOffset.UTC), 2
     );
 
     @Test
@@ -78,7 +79,7 @@ class ReconciliationApplicationServiceTest {
         when(parser.parse(payload)).thenReturn(parsedMsg);
         when(batchRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        // 1st run: fails after 2 optimistic lock retries -> batch persisted as FAILED
+        // 1st run: fails after 2 attempts (1 initial + 1 retry) -> batch persisted as FAILED
         when(batchRepo.findByFileSha256(any())).thenReturn(Optional.empty());
         when(processor.processSingleTransaction(any(), any(), any()))
                 .thenThrow(new OptimisticLockingFailureException("lock conflict"));
@@ -86,26 +87,102 @@ class ReconciliationApplicationServiceTest {
         assertThatThrownBy(() -> service.importAndReconcile("batch.xml", payload))
                 .isInstanceOf(OptimisticLockingFailureException.class);
 
-        // 2nd run: resumes FAILED batch and succeeds
+        assertThat(meterRegistry.get("reconciler.optimistic_lock.conflicts").counter().count()).isEqualTo(2.0);
+        assertThat(meterRegistry.get("reconciler.optimistic_lock.retries").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("reconciler.optimistic_lock.exhausted").counter().count()).isEqualTo(1.0);
+
+        // 2nd run: atomically claims FAILED batch and resumes cleanly without double-counting
         UUID failedId = UUID.randomUUID();
         ImportBatch failedBatch = new ImportBatch(
                 failedId, "batch.xml", "1".repeat(64), ImportBatchStatus.FAILED,
-                Iso20022MessageType.CAMT_054_001_08, "M2", IBAN, NOW, 1, 0, 0, NOW);
+                Iso20022MessageType.CAMT_054_001_08, "M2", IBAN, NOW, 2, 1, 0, NOW);
+        ParsedTransaction tx1 = sampleTx();
+        ParsedTransaction tx2 = new ParsedTransaction(
+                IBAN, "REF:TX-2", "TX-2", null, CreditDebitIndicator.CRDT, false,
+                LocalDate.of(2026, 12, 2), LocalDate.of(2026, 12, 2),
+                Money.of("50.00", Currency.CHF), null, null, null, null, null, null);
+        when(parser.parse(payload)).thenReturn(new ParsedBankMessage(
+                Iso20022MessageType.CAMT_054_001_08, "M2", IBAN, NOW, List.of(tx1, tx2)));
         ReconciliationRecord rec = new ReconciliationRecord(
                 UUID.randomUUID(), UUID.randomUUID(), null, null,
                 ReconciliationOutcome.MATCHED_EXACT,
-                Money.of("100.00", Currency.CHF), Money.zero(Currency.CHF), Money.zero(Currency.CHF),
+                Money.of("50.00", Currency.CHF), Money.zero(Currency.CHF), Money.zero(Currency.CHF),
                 false, true, "ok", NOW, NOW, 0L);
 
         when(batchRepo.findByFileSha256(any())).thenReturn(Optional.of(failedBatch));
-        doReturn(SingleTransactionOutcome.processed(rec))
+        when(batchRepo.claimFailedBatchForRetry(failedId)).thenReturn(true);
+        doReturn(SingleTransactionOutcome.duplicate(UUID.randomUUID(), true))
+                .doReturn(SingleTransactionOutcome.processed(rec))
                 .when(processor).processSingleTransaction(any(), any(), any());
         when(reconRepo.findByBatchId(failedId)).thenReturn(List.of(rec));
 
         ImportReconciliationResult resumed = service.importAndReconcile("batch.xml", payload);
         assertThat(resumed.idempotentReplay()).isFalse();
         assertThat(resumed.batch().status()).isEqualTo(ImportBatchStatus.COMPLETED);
-        assertThat(resumed.batch().processedEntries()).isEqualTo(1);
+        assertThat(resumed.batch().processedEntries()).isEqualTo(2);
+        assertThat(resumed.batch().duplicateEntries()).isEqualTo(0);
+
+        // Concurrent FAILED batch retry rejected when atomic CAS claim returns false
+        when(batchRepo.claimFailedBatchForRetry(failedId)).thenReturn(false);
+        assertThatThrownBy(() -> service.importAndReconcile("batch.xml", payload))
+                .isInstanceOf(DuplicateResourceException.class)
+                .hasMessageContaining("in progress");
+    }
+
+    @Test
+    @DisplayName("Counts intra-batch duplicate transactions as duplicate on both fresh import and FAILED resume")
+    void countsIntraBatchDuplicatesCorrectly() {
+        byte[] payload = "<intra-dup/>".getBytes(StandardCharsets.UTF_8);
+        ParsedTransaction tx1 = sampleTx();
+        ParsedTransaction tx1Dup = sampleTx();
+        ParsedTransaction tx2 = new ParsedTransaction(
+                IBAN, "REF:TX-2", "TX-2", null, CreditDebitIndicator.CRDT, false,
+                LocalDate.of(2026, 12, 2), LocalDate.of(2026, 12, 2),
+                Money.of("50.00", Currency.CHF), null, null, null, null, null, null);
+        when(parser.parse(payload)).thenReturn(new ParsedBankMessage(
+                Iso20022MessageType.CAMT_054_001_08, "M-INTRA", IBAN, NOW, List.of(tx1, tx1Dup, tx2)));
+        when(batchRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        ReconciliationRecord rec1 = new ReconciliationRecord(
+                UUID.randomUUID(), UUID.randomUUID(), null, null,
+                ReconciliationOutcome.MATCHED_EXACT,
+                Money.of("100.00", Currency.CHF), Money.zero(Currency.CHF), Money.zero(Currency.CHF),
+                false, true, "ok", NOW, NOW, 0L);
+        ReconciliationRecord rec2 = new ReconciliationRecord(
+                UUID.randomUUID(), UUID.randomUUID(), null, null,
+                ReconciliationOutcome.MATCHED_EXACT,
+                Money.of("50.00", Currency.CHF), Money.zero(Currency.CHF), Money.zero(Currency.CHF),
+                false, true, "ok", NOW, NOW, 0L);
+
+        // Fresh run: [tx1, tx1, tx2] -> processed=2, duplicate=1, total=3
+        when(batchRepo.findByFileSha256(any())).thenReturn(Optional.empty());
+        doReturn(SingleTransactionOutcome.processed(rec1))
+                .doReturn(SingleTransactionOutcome.processed(rec2))
+                .when(processor).processSingleTransaction(any(), any(), any());
+        when(reconRepo.findByBatchId(any())).thenReturn(List.of(rec1, rec2));
+
+        ImportReconciliationResult fresh = service.importAndReconcile("intra.xml", payload);
+        assertThat(fresh.batch().totalEntries()).isEqualTo(3);
+        assertThat(fresh.batch().processedEntries()).isEqualTo(2);
+        assertThat(fresh.batch().duplicateEntries()).isEqualTo(1);
+        assertThat(meterRegistry.get("reconciler.transactions.duplicate").counter().count()).isEqualTo(1.0);
+
+        // Resumed FAILED batch run: tx1 already committed by same batch, tx1 repeated inside file, tx2 new
+        UUID failedId = UUID.randomUUID();
+        ImportBatch failedBatch = new ImportBatch(
+                failedId, "intra.xml", "3".repeat(64), ImportBatchStatus.FAILED,
+                Iso20022MessageType.CAMT_054_001_08, "M-INTRA", IBAN, NOW, 3, 1, 1, NOW);
+        when(batchRepo.findByFileSha256(any())).thenReturn(Optional.of(failedBatch));
+        when(batchRepo.claimFailedBatchForRetry(failedId)).thenReturn(true);
+        doReturn(SingleTransactionOutcome.duplicate(UUID.randomUUID(), true))
+                .doReturn(SingleTransactionOutcome.processed(rec2))
+                .when(processor).processSingleTransaction(any(), any(), any());
+
+        ImportReconciliationResult resumed = service.importAndReconcile("intra.xml", payload);
+        assertThat(resumed.batch().totalEntries()).isEqualTo(3);
+        assertThat(resumed.batch().processedEntries()).isEqualTo(2);
+        assertThat(resumed.batch().duplicateEntries()).isEqualTo(1);
+        assertThat(meterRegistry.get("reconciler.transactions.duplicate").counter().count()).isEqualTo(2.0);
     }
 
     @Test

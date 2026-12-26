@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class ImportBatchJpaAdapter implements ImportBatchRepositoryPort {
@@ -53,6 +54,12 @@ public class ImportBatchJpaAdapter implements ImportBatchRepositoryPort {
     @Override
     public List<ImportBatch> findAllOrderByImportedAtDesc() {
         return repository.findAllByOrderByImportedAtDesc().stream().map(this::toDomain).toList();
+    }
+
+    @Override
+    @Transactional
+    public boolean claimFailedBatchForRetry(UUID batchId) {
+        return repository.claimFailedBatchForRetry(batchId) == 1;
     }
 
     private ImportBatch toDomain(ImportBatchJpaEntity entity) {

@@ -151,7 +151,9 @@ public class ManualResolutionApplicationService {
                 now,
                 actor
         );
-        // Optimistic lock (@Version) on reconciliation_records prevents concurrent double-allocation
+        // Deliberately fail-fast (HTTP 409) without blind auto-retry:
+        // a conflict on reconciliation_records means another operator already allocated this suspense item,
+        // and a conflict on invoices requires the operator to re-confirm against the latest balance/status.
         ReconciliationRecord saved = reconciliationRepository.save(resolvedRecord);
         meterRegistry.counter("reconciler.manual_review.resolved", "action", "allocate").increment();
         return saved;

@@ -20,9 +20,11 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.beans.factory.annotation.Value;
@@ -69,7 +71,7 @@ public class ReconciliationApplicationService {
         String fileSha256 = sha256Hex(xmlPayload != null ? xmlPayload : new byte[0]);
 
         Optional<ImportBatch> existingOpt = importBatchRepository.findByFileSha256(fileSha256);
-        ImportBatch activeBatch = null;
+        ImportBatch failedToResume = null;
         if (existingOpt.isPresent()) {
             ImportBatch existing = existingOpt.get();
             if (existing.status() == ImportBatchStatus.COMPLETED) {
@@ -81,27 +83,41 @@ public class ReconciliationApplicationService {
                 throw new DuplicateResourceException(
                         "Import batch with matching SHA-256 fingerprint is currently in progress");
             }
-            // Previous FAILED batch: resume safely via transaction-level idempotency
-            activeBatch = new ImportBatch(
-                    existing.id(),
-                    existing.fileName(),
-                    existing.fileSha256(),
-                    ImportBatchStatus.IN_PROGRESS,
-                    existing.messageType(),
-                    existing.messageId(),
-                    existing.accountIban(),
-                    existing.creationTimestamp(),
-                    existing.totalEntries(),
-                    existing.processedEntries(),
-                    existing.duplicateEntries(),
-                    existing.importedAt()
-            );
+            failedToResume = existing;
         }
 
+        // Parse XML before claiming/mutating any batch row so malformed payloads cannot strand a FAILED batch
         ParsedBankMessage parsedMessage = iso20022Parser.parse(xmlPayload);
         Instant now = clock.instant();
+        ImportBatch activeBatch;
 
-        if (activeBatch == null) {
+        if (failedToResume != null) {
+            // Previous FAILED batch: atomically claim IN_PROGRESS so only one retry can resume it
+            if (!importBatchRepository.claimFailedBatchForRetry(failedToResume.id())) {
+                ImportBatch latest = importBatchRepository.findByFileSha256(fileSha256).orElse(failedToResume);
+                if (latest.status() == ImportBatchStatus.COMPLETED) {
+                    meterRegistry.counter("reconciler.imports.replay").increment();
+                    return new ImportReconciliationResult(
+                            latest, true, reconciliationRepository.findByBatchId(latest.id()));
+                }
+                throw new DuplicateResourceException(
+                        "Import batch with matching SHA-256 fingerprint is currently in progress");
+            }
+            activeBatch = new ImportBatch(
+                    failedToResume.id(),
+                    failedToResume.fileName(),
+                    failedToResume.fileSha256(),
+                    ImportBatchStatus.IN_PROGRESS,
+                    failedToResume.messageType(),
+                    failedToResume.messageId(),
+                    failedToResume.accountIban(),
+                    failedToResume.creationTimestamp(),
+                    failedToResume.totalEntries(),
+                    failedToResume.processedEntries(),
+                    failedToResume.duplicateEntries(),
+                    failedToResume.importedAt()
+            );
+        } else {
             ImportBatch initialBatch = new ImportBatch(
                     UUID.randomUUID(),
                     safeFileName,
@@ -129,24 +145,35 @@ public class ReconciliationApplicationService {
                 throw new DuplicateResourceException(
                         "Concurrent import batch with identical SHA-256 is already in progress");
             }
-        } else {
-            activeBatch = importBatchRepository.save(activeBatch);
         }
-
-        int processedCount = activeBatch.processedEntries();
-        int duplicateCount = activeBatch.duplicateEntries();
+        // Always recompute counters from scratch across the single pass to prevent double-counting on resume
+        int processedCount = 0;
+        int duplicateCount = 0;
+        Set<String> seenInCurrentRun = new HashSet<>();
         List<ReconciliationRecord> newlyProcessed = new ArrayList<>();
 
         try {
             for (ParsedTransaction parsedTx : parsedMessage.transactions()) {
+                String intraBatchKey = parsedTx.accountIban().value() + "|" + parsedTx.idempotencyKey();
+                if (!seenInCurrentRun.add(intraBatchKey)) {
+                    // Same transaction repeated inside the same XML file: always count as duplicate
+                    duplicateCount++;
+                    meterRegistry.counter("reconciler.transactions.duplicate").increment();
+                    continue;
+                }
                 SingleTransactionOutcome outcome = processWithOptimisticLockRetry(
                         activeBatch.id(),
                         parsedMessage,
                         parsedTx
                 );
                 if (outcome.duplicate()) {
-                    duplicateCount++;
-                    meterRegistry.counter("reconciler.transactions.duplicate").increment();
+                    if (outcome.alreadyProcessedInSameBatch()) {
+                        // Previously committed by this exact batch before a failure: keep as processed
+                        processedCount++;
+                    } else {
+                        duplicateCount++;
+                        meterRegistry.counter("reconciler.transactions.duplicate").increment();
+                    }
                 } else {
                     processedCount++;
                     ReconciliationRecord rec = outcome.record();
@@ -223,20 +250,23 @@ public class ReconciliationApplicationService {
             } catch (OptimisticLockingFailureException
                      | OptimisticLockException
                      | PessimisticLockingFailureException lockEx) {
-                meterRegistry.counter("reconciler.optimistic_lock.retries").increment();
+                meterRegistry.counter("reconciler.optimistic_lock.conflicts").increment();
                 if (attempt >= maxOptimisticLockRetries) {
+                    meterRegistry.counter("reconciler.optimistic_lock.exhausted").increment();
                     throw lockEx;
                 }
+                meterRegistry.counter("reconciler.optimistic_lock.retries").increment();
                 backoffJitter(attempt);
             } catch (DataIntegrityViolationException integrityEx) {
                 // Only classify as duplicate when the (account_iban, idempotency_key) row actually exists
-                boolean confirmedDuplicate = bankTransactionRepository
+                var existingTxOpt = bankTransactionRepository
                         .findByAccountIbanAndIdempotencyKey(
                                 parsedTx.accountIban().value(),
-                                parsedTx.idempotencyKey())
-                        .isPresent();
-                if (confirmedDuplicate) {
-                    return SingleTransactionOutcome.duplicate(null);
+                                parsedTx.idempotencyKey());
+                if (existingTxOpt.isPresent()) {
+                    var existingTx = existingTxOpt.get();
+                    boolean sameBatch = batchId.equals(existingTx.batchId());
+                    return SingleTransactionOutcome.duplicate(existingTx.id(), sameBatch);
                 }
                 throw integrityEx;
             }
