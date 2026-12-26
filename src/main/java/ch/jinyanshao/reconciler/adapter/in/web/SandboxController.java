@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/sandbox")
-@ConditionalOnProperty(name = "reconciler.sandbox.enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnProperty(name = "reconciler.sandbox.enabled", havingValue = "true", matchIfMissing = false)
 @Tag(name = "Interactive Sandbox", description = "Controlled demo dataset seeding and reset for interactive cockpit")
 public class SandboxController {
 

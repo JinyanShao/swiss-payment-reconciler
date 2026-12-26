@@ -18,7 +18,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 @Service
-@ConditionalOnProperty(name = "reconciler.sandbox.enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnProperty(name = "reconciler.sandbox.enabled", havingValue = "true", matchIfMissing = false)
 public class SandboxApplicationService {
 
     private static final String DEMO_QR_IBAN = "CH4431999123000889012";
