@@ -53,4 +53,5 @@ reconciler:
   iso20022:
     max-payload-bytes: 5242880
   concurrency:
+    # Maximum total attempts per transaction (1 initial attempt + up to N-1 retries)
     optimistic-lock-max-retries: 5

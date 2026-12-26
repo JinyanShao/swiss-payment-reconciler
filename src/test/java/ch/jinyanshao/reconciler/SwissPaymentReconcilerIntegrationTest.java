@@ -5,25 +5,38 @@ import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.InvoiceResponse;
 import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.IssueInvoiceRequest;
 import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.ManualAllocationRequest;
 import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.TrialBalanceResponse;
+import ch.jinyanshao.reconciler.application.port.out.InvoiceRepositoryPort;
 import ch.jinyanshao.reconciler.domain.model.Currency;
 import ch.jinyanshao.reconciler.domain.model.ReferenceType;
 import ch.jinyanshao.reconciler.domain.service.ReferenceChecksumValidator;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
@@ -42,10 +55,71 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, SwissPaymentReconcilerIntegrationTest.ReadBarrierTestConfig.class})
 @SpringBootTest
 @AutoConfigureMockMvc
 class SwissPaymentReconcilerIntegrationTest {
+
+    static final class InvoiceReadBarrier {
+        private volatile CyclicBarrier barrier;
+        private final Set<Long> passedThreads = ConcurrentHashMap.newKeySet();
+
+        void arm(int parties) {
+            passedThreads.clear();
+            barrier = new CyclicBarrier(parties);
+        }
+
+        void disarm() {
+            barrier = null;
+            passedThreads.clear();
+        }
+
+        void awaitOncePerThread() {
+            CyclicBarrier active = barrier;
+            if (active == null || !passedThreads.add(Thread.currentThread().threadId())) {
+                return;
+            }
+            try {
+                active.await(15, TimeUnit.SECONDS);
+            } catch (Exception ex) {
+                throw new IllegalStateException("Invoice read barrier failed", ex);
+            }
+        }
+    }
+
+    @TestConfiguration
+    static class ReadBarrierTestConfig {
+        @Bean
+        InvoiceReadBarrier invoiceReadBarrier() {
+            return new InvoiceReadBarrier();
+        }
+
+        @Bean
+        static BeanPostProcessor invoiceReadBarrierPostProcessor(InvoiceReadBarrier barrier) {
+            return new BeanPostProcessor() {
+                @Override
+                public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
+                    if (bean instanceof InvoiceRepositoryPort target) {
+                        return Proxy.newProxyInstance(
+                                target.getClass().getClassLoader(),
+                                new Class<?>[]{InvoiceRepositoryPort.class},
+                                (proxy, method, args) -> {
+                                    try {
+                                        Object result = method.invoke(target, args);
+                                        if ("findByReference".equals(method.getName())) {
+                                            barrier.awaitOncePerThread();
+                                        }
+                                        return result;
+                                    } catch (InvocationTargetException ite) {
+                                        throw ite.getCause();
+                                    }
+                                });
+                    }
+                    return bean;
+                }
+            };
+        }
+    }
 
     private static final String QR_IBAN = "CH4431999123000889012";
     private static final String STD_IBAN = "CH5800791123000889012";
@@ -64,8 +138,15 @@ class SwissPaymentReconcilerIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private MeterRegistry meterRegistry;
+
+    @Autowired
+    private InvoiceReadBarrier invoiceReadBarrier;
+
     @BeforeEach
     void resetTransactionalTables() {
+        invoiceReadBarrier.disarm();
         // Ledger triggers prevent DELETE/UPDATE; TRUNCATE resets test fixtures cleanly between cases
         jdbcTemplate.execute(
                 "TRUNCATE TABLE reconciliation_records, journal_lines, journal_entries, "
@@ -297,6 +378,12 @@ class SwissPaymentReconcilerIntegrationTest {
         String xml2 = buildCamt054("MSG-CONC-2", QR_IBAN,
                 List.of(txBlock("TX-CONC-2", "600.00", "CHF", "CRDT", "QRR", qrr)));
 
+        double conflictsBefore = counterCount("reconciler.optimistic_lock.conflicts");
+        double retriesBefore = counterCount("reconciler.optimistic_lock.retries");
+        double exhaustedBefore = counterCount("reconciler.optimistic_lock.exhausted");
+
+        // Force both threads to hold the same initial invoice @Version snapshot before either saves
+        invoiceReadBarrier.arm(2);
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         List<Future<Integer>> futures = new ArrayList<>();
@@ -319,7 +406,18 @@ class SwissPaymentReconcilerIntegrationTest {
             for (Future<Integer> future : futures) {
                 assertThat(future.get()).isEqualTo(200);
             }
+        } finally {
+            invoiceReadBarrier.disarm();
         }
+
+        // Explicitly prove an optimistic lock conflict occurred and was recovered via retry
+        double conflictsDelta = counterCount("reconciler.optimistic_lock.conflicts") - conflictsBefore;
+        double retriesDelta = counterCount("reconciler.optimistic_lock.retries") - retriesBefore;
+        double exhaustedDelta = counterCount("reconciler.optimistic_lock.exhausted") - exhaustedBefore;
+        assertThat(conflictsDelta).isGreaterThanOrEqualTo(1.0);
+        assertThat(retriesDelta).isGreaterThanOrEqualTo(1.0);
+        assertThat(exhaustedDelta).isZero();
+        assertThat(conflictsDelta).isEqualTo(retriesDelta + exhaustedDelta);
 
         // Verify zero lost updates: invoice must be PAID with paidAmount == 1000.00 and version >= 2
         MvcResult invRes = mockMvc.perform(get("/api/v1/invoices/{id}", invoice.id()))
@@ -491,6 +589,11 @@ class SwissPaymentReconcilerIntegrationTest {
     private int countJournalEntries() {
         Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM journal_entries", Integer.class);
         return count == null ? 0 : count;
+    }
+
+    private double counterCount(String name) {
+        Counter counter = meterRegistry.find(name).counter();
+        return counter == null ? 0.0 : counter.count();
     }
 
     private String txBlock(String acctSvcrRef, String amount, String ccy, String ind, String refType, String ref) {

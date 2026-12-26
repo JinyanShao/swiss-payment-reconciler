@@ -14,4 +14,10 @@ public interface ImportBatchRepositoryPort {
     Optional<ImportBatch> findById(UUID id);
 
     List<ImportBatch> findAllOrderByImportedAtDesc();
+
+    /**
+     * Atomically transitions a FAILED batch to IN_PROGRESS so only one concurrent retry
+     * can resume processing and update batch counters.
+     */
+    boolean claimFailedBatchForRetry(UUID batchId);
 }

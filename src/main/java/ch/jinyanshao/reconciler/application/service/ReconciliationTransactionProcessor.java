@@ -61,7 +61,9 @@ public class ReconciliationTransactionProcessor {
         Optional<BankTransaction> existing = bankTransactionRepository
                 .findByAccountIbanAndIdempotencyKey(accountIban.value(), parsed.idempotencyKey());
         if (existing.isPresent()) {
-            return SingleTransactionOutcome.duplicate(existing.get().id());
+            BankTransaction tx = existing.get();
+            boolean alreadyProcessedInSameBatch = batchId.equals(tx.batchId());
+            return SingleTransactionOutcome.duplicate(tx.id(), alreadyProcessedInSameBatch);
         }
 
         Instant now = clock.instant();
@@ -139,13 +141,18 @@ public class ReconciliationTransactionProcessor {
         return value.length() <= maxLen ? value : value.substring(0, maxLen);
     }
 
-    public record SingleTransactionOutcome(boolean duplicate, UUID existingTxId, ReconciliationRecord record) {
-        static SingleTransactionOutcome duplicate(UUID existingTxId) {
-            return new SingleTransactionOutcome(true, existingTxId, null);
+    public record SingleTransactionOutcome(
+            boolean duplicate,
+            boolean alreadyProcessedInSameBatch,
+            UUID existingTxId,
+            ReconciliationRecord record
+    ) {
+        static SingleTransactionOutcome duplicate(UUID existingTxId, boolean alreadyProcessedInSameBatch) {
+            return new SingleTransactionOutcome(true, alreadyProcessedInSameBatch, existingTxId, null);
         }
 
         static SingleTransactionOutcome processed(ReconciliationRecord record) {
-            return new SingleTransactionOutcome(false, null, record);
+            return new SingleTransactionOutcome(false, false, null, record);
         }
     }
 }
