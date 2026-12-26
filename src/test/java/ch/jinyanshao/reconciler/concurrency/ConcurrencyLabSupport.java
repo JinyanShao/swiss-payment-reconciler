@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +23,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -33,9 +35,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -126,10 +130,80 @@ final class ConcurrencyLabSupport {
         };
     }
 
+    private static final Set<String> ALLOWED_LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "::1");
+    private static final Pattern ALLOWED_TEST_DB_NAME =
+            Pattern.compile("(?i)(^test$|^reconciler_lab[0-9a-z_]*$|.*_(test|lab)[0-9]*$)");
+
     static void resetDb(JdbcTemplate jdbcTemplate) {
+        assertIsolatedTestDatabase(jdbcTemplate);
         jdbcTemplate.execute(
                 "TRUNCATE TABLE reconciliation_records, journal_lines, journal_entries, "
                         + "bank_transactions, import_batches, invoices RESTART IDENTITY CASCADE");
+    }
+
+    static void assertIsolatedTestDatabase(JdbcTemplate jdbcTemplate) {
+        String jdbcUrl = jdbcTemplate.execute((ConnectionCallback<String>) conn -> conn.getMetaData().getURL());
+        String currentDb = jdbcTemplate.queryForObject("SELECT current_database()", String.class);
+        validateDatabaseTarget(jdbcUrl, currentDb);
+    }
+
+    static void validateDatabaseTarget(String jdbcUrl, String currentDatabase) {
+        if (jdbcUrl == null || jdbcUrl.isBlank() || !jdbcUrl.startsWith("jdbc:postgresql://")) {
+            throw new IllegalStateException(
+                    "Refusing to truncate database: expected jdbc:postgresql:// URL but got " + jdbcUrl);
+        }
+        if (currentDatabase == null || currentDatabase.isBlank()) {
+            throw new IllegalStateException("Refusing to truncate database: current_database() returned empty");
+        }
+        String withoutPrefix = jdbcUrl.substring("jdbc:".length());
+        int queryIdx = withoutPrefix.indexOf('?');
+        String authorityAndPath = queryIdx >= 0 ? withoutPrefix.substring(0, queryIdx) : withoutPrefix;
+        if (authorityAndPath.contains(",")) {
+            throw new IllegalStateException(
+                    "Refusing to truncate database: multi-host JDBC URL is not allowed: " + jdbcUrl);
+        }
+        URI uri;
+        try {
+            uri = URI.create(authorityAndPath);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException(
+                    "Refusing to truncate database: unparseable JDBC URL: " + jdbcUrl, ex);
+        }
+        String host = uri.getHost();
+        if (host == null) {
+            throw new IllegalStateException(
+                    "Refusing to truncate database: missing host in JDBC URL: " + jdbcUrl);
+        }
+        String normalizedHost = host.toLowerCase(Locale.ROOT);
+        if (normalizedHost.startsWith("[") && normalizedHost.endsWith("]")) {
+            normalizedHost = normalizedHost.substring(1, normalizedHost.length() - 1);
+        }
+        if (!ALLOWED_LOOPBACK_HOSTS.contains(normalizedHost)) {
+            throw new IllegalStateException(
+                    "Refusing to truncate non-loopback database host: " + host);
+        }
+        int port = uri.getPort();
+        if (port <= 0 || port == 5432) {
+            throw new IllegalStateException(
+                    "Refusing to truncate database on default/unspecified port (expected ephemeral Testcontainers "
+                            + "or isolated non-5432 port): " + port);
+        }
+        String rawPath = uri.getPath();
+        String urlDb = (rawPath == null || rawPath.length() <= 1) ? "" : rawPath.substring(1);
+        if (urlDb.isBlank() || urlDb.contains("/")) {
+            throw new IllegalStateException(
+                    "Refusing to truncate database: invalid database path in JDBC URL: " + jdbcUrl);
+        }
+        if (!urlDb.equals(currentDatabase)) {
+            throw new IllegalStateException(
+                    "Refusing to truncate database: URL database '%s' does not match current_database() '%s'"
+                            .formatted(urlDb, currentDatabase));
+        }
+        if (!ALLOWED_TEST_DB_NAME.matcher(currentDatabase).matches()) {
+            throw new IllegalStateException(
+                    "Refusing to truncate non-test database name '%s' (expected 'test' or *_test / *_lab / reconciler_lab*)"
+                            .formatted(currentDatabase));
+        }
     }
 
     static double counterValue(MeterRegistry registry, String name) {

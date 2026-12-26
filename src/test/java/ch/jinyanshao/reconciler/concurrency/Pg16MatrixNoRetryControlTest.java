@@ -1,5 +1,6 @@
 package ch.jinyanshao.reconciler.concurrency;
 
+import ch.jinyanshao.reconciler.TestcontainersConfiguration;
 import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.InvoiceResponse;
 import ch.jinyanshao.reconciler.adapter.in.web.dto.ApiDtos.TrialBalanceResponse;
 import ch.jinyanshao.reconciler.concurrency.ConcurrencyLabSupport.ReadBarrierController;
@@ -31,11 +32,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @EnabledIfSystemProperty(named = "pg16.lab", matches = "true")
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import(Pg16MatrixNoRetryControlTest.BarrierConfig.class)
+@Import({TestcontainersConfiguration.class, Pg16MatrixNoRetryControlTest.BarrierConfig.class})
 @TestPropertySource(properties = {
-        "spring.datasource.url=${pg16.url:jdbc:postgresql://127.0.0.1:55433/reconciler_lab16}",
-        "spring.datasource.username=${pg16.user:reconciler}",
-        "spring.datasource.password=${pg16.password:reconciler}",
         "spring.datasource.hikari.maximum-pool-size=60",
         "reconciler.concurrency.optimistic-lock-max-retries=1",
         "logging.level.root=WARN",
