@@ -33,9 +33,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 @Import(Pg16MatrixNoRetryControlTest.BarrierConfig.class)
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:postgresql://127.0.0.1:55433/reconciler_lab16",
-        "spring.datasource.username=reconciler",
-        "spring.datasource.password=reconciler",
+        "spring.datasource.url=${pg16.url:jdbc:postgresql://127.0.0.1:55433/reconciler_lab16}",
+        "spring.datasource.username=${pg16.user:reconciler}",
+        "spring.datasource.password=${pg16.password:reconciler}",
         "spring.datasource.hikari.maximum-pool-size=60",
         "reconciler.concurrency.optimistic-lock-max-retries=1",
         "logging.level.root=WARN",

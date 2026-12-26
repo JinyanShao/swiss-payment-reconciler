@@ -20,9 +20,11 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.beans.factory.annotation.Value;
@@ -147,10 +149,18 @@ public class ReconciliationApplicationService {
         // Always recompute counters from scratch across the single pass to prevent double-counting on resume
         int processedCount = 0;
         int duplicateCount = 0;
+        Set<String> seenInCurrentRun = new HashSet<>();
         List<ReconciliationRecord> newlyProcessed = new ArrayList<>();
 
         try {
             for (ParsedTransaction parsedTx : parsedMessage.transactions()) {
+                String intraBatchKey = parsedTx.accountIban().value() + "|" + parsedTx.idempotencyKey();
+                if (!seenInCurrentRun.add(intraBatchKey)) {
+                    // Same transaction repeated inside the same XML file: always count as duplicate
+                    duplicateCount++;
+                    meterRegistry.counter("reconciler.transactions.duplicate").increment();
+                    continue;
+                }
                 SingleTransactionOutcome outcome = processWithOptimisticLockRetry(
                         activeBatch.id(),
                         parsedMessage,

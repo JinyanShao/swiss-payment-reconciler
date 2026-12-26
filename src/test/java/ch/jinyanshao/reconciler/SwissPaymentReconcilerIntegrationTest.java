@@ -438,6 +438,87 @@ class SwissPaymentReconcilerIntegrationTest {
     }
 
     @Test
+    @DisplayName("Intra-batch duplicate transactions and concurrent FAILED batch retries preserve exact batch counters")
+    void intraBatchDuplicatesAndConcurrentFailedBatchResume() throws Exception {
+        // 1. Fresh import with [TX-INTRA-1, TX-INTRA-1, TX-INTRA-2] -> total=3, processed=2, duplicate=1
+        String qrr1 = ReferenceChecksumValidator.generateQrReference("21000000000000000000000051");
+        String qrr2 = ReferenceChecksumValidator.generateQrReference("21000000000000000000000052");
+        issueInvoice("INV-INTRA-1", QR_IBAN, ReferenceType.QRR, qrr1, "100.00", Currency.CHF);
+        issueInvoice("INV-INTRA-2", QR_IBAN, ReferenceType.QRR, qrr2, "150.00", Currency.CHF);
+
+        String intraXml = buildCamt054("MSG-INTRA-1", QR_IBAN, List.of(
+                txBlock("TX-INTRA-1", "100.00", "CHF", "CRDT", "QRR", qrr1),
+                txBlock("TX-INTRA-1", "100.00", "CHF", "CRDT", "QRR", qrr1),
+                txBlock("TX-INTRA-2", "150.00", "CHF", "CRDT", "QRR", qrr2)
+        ));
+        mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(intraXml))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.batch.totalEntries").value(3))
+                .andExpect(jsonPath("$.batch.processedEntries").value(2))
+                .andExpect(jsonPath("$.batch.duplicateEntries").value(1));
+
+        Integer txCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM bank_transactions", Integer.class);
+        assertThat(txCount).isEqualTo(2);
+
+        // 2. Concurrent FAILED batch retry: atomic CAS allows exactly one winner and never clobbers counters
+        String qrrFb = ReferenceChecksumValidator.generateQrReference("21000000000000000000000053");
+        issueInvoice("INV-FB-IT", QR_IBAN, ReferenceType.QRR, qrrFb, "200.00", Currency.CHF);
+        String fbXml = buildCamt054("MSG-FB-IT", QR_IBAN,
+                List.of(txBlock("TX-FB-IT", "200.00", "CHF", "CRDT", "QRR", qrrFb)));
+        String fbSha = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(fbXml.getBytes(StandardCharsets.UTF_8)));
+        UUID fbBatchId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO import_batches (id, file_name, file_sha256, status, message_type, message_id, "
+                        + "account_iban, creation_timestamp, total_entries, processed_entries, duplicate_entries, imported_at) "
+                        + "VALUES (?, 'failed.xml', ?, 'FAILED', 'CAMT_054_001_08', 'MSG-FB-IT', ?, now(), 1, 0, 0, now())",
+                fbBatchId, fbSha, QR_IBAN);
+
+        CountDownLatch ready = new CountDownLatch(5);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Integer>> futures = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(5)) {
+            for (int i = 0; i < 5; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                                    .contentType(MediaType.APPLICATION_XML)
+                                    .content(fbXml))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus();
+                }));
+            }
+            ready.await();
+            start.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> f : futures) {
+                statuses.add(f.get());
+            }
+            assertThat(statuses.stream().filter(s -> s == 200).count()).isGreaterThanOrEqualTo(1);
+        }
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM import_batches WHERE id = ?", String.class, fbBatchId))
+                .isEqualTo("COMPLETED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT processed_entries FROM import_batches WHERE id = ?", Integer.class, fbBatchId))
+                .isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT duplicate_entries FROM import_batches WHERE id = ?", Integer.class, fbBatchId))
+                .isEqualTo(0);
+
+        TrialBalanceResponse tb = fetchTrialBalance(Currency.CHF);
+        assertThat(tb.balanced()).isTrue();
+        assertAccountNet(tb, "1020", "450.00");
+        assertAccountNet(tb, "1100", "0.00");
+    }
+
+    @Test
     @DisplayName("Concurrent manual allocation of one suspense receipt allows exactly one winner (zero double-spend)")
     void concurrentManualAllocationPreventsDoubleSpend() throws Exception {
         String qrr1 = ReferenceChecksumValidator.generateQrReference("21000000000000000000000071");

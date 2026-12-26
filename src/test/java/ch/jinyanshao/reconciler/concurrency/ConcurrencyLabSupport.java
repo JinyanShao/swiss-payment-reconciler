@@ -55,7 +55,7 @@ final class ConcurrencyLabSupport {
             "Example GmbH", "Musterstrasse", "22", "8000", "Musterstadt", "CH");
     static final Path METRICS_FILE = Path.of(System.getProperty(
             "lab.metrics.file",
-            "/Users/jinyanshao/.gemini/antigravity/brain/e5afaaeb-80be-4f3a-86ae-632151247b72/scratch/pg16_after_metrics.jsonl"));
+            "target/pg16_after_metrics.jsonl"));
 
     private ConcurrencyLabSupport() {
     }
