@@ -86,7 +86,8 @@ public class ReconciliationTransactionProcessor {
                 parsed.debtorName(),
                 parsed.debtorIban(),
                 parsed.remittanceUnstructured(),
-                now
+                now,
+                parsed.bankTxCode()
         );
         BankTransaction savedTx = bankTransactionRepository.save(tx);
 

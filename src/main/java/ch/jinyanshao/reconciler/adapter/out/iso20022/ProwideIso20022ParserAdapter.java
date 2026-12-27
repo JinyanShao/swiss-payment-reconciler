@@ -17,6 +17,9 @@ import com.prowidesoftware.swift.model.mx.dic.AccountStatement9;
 import com.prowidesoftware.swift.model.mx.dic.ActiveOrHistoricCurrencyAndAmount;
 import com.prowidesoftware.swift.model.mx.dic.BankToCustomerDebitCreditNotificationV08;
 import com.prowidesoftware.swift.model.mx.dic.BankToCustomerStatementV08;
+import com.prowidesoftware.swift.model.mx.dic.BankTransactionCodeStructure4;
+import com.prowidesoftware.swift.model.mx.dic.BankTransactionCodeStructure5;
+import com.prowidesoftware.swift.model.mx.dic.BankTransactionCodeStructure6;
 import com.prowidesoftware.swift.model.mx.dic.CashAccount39;
 import com.prowidesoftware.swift.model.mx.dic.CreditDebitCode;
 import com.prowidesoftware.swift.model.mx.dic.CreditorReferenceInformation2;
@@ -29,6 +32,7 @@ import com.prowidesoftware.swift.model.mx.dic.RemittanceInformation16;
 import com.prowidesoftware.swift.model.mx.dic.ReportEntry10;
 import com.prowidesoftware.swift.model.mx.dic.StructuredRemittanceInformation16;
 import com.prowidesoftware.swift.model.mx.dic.TransactionReferences6;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -143,13 +147,14 @@ public class ProwideIso20022ParserAdapter implements Iso20022ParserPort {
 
         boolean reversal = Boolean.TRUE.equals(entry.isRvslInd());
         CreditDebitIndicator entryIndicator = mapIndicator(entry.getCdtDbtInd());
+        Money entryAmount = extractPositiveMoney(entry.getAmt());
+        String entryBankTxCode = extractBankTxCode(entry.getBkTxCd());
         List<EntryTransaction10> txDetails = flattenTxDetails(entry);
 
         if (txDetails.isEmpty()) {
-            Money amount = extractPositiveMoney(entry.getAmt());
             String entryRef = firstNonBlank(entry.getAcctSvcrRef(), entry.getNtryRef());
             String idempotencyKey = buildIdempotencyKey(
-                    entryRef, null, null, bookingDate, valueDate, entryIndicator, amount, null, null, 0);
+                    entryRef, null, null, bookingDate, valueDate, entryIndicator, entryAmount, null, null, 0);
             sink.add(new ParsedTransaction(
                     accountIban,
                     idempotencyKey,
@@ -159,25 +164,43 @@ public class ProwideIso20022ParserAdapter implements Iso20022ParserPort {
                     reversal,
                     bookingDate,
                     valueDate,
-                    amount,
+                    entryAmount,
                     null,
                     null,
                     null,
                     null,
                     null,
-                    truncateNullable(entry.getAddtlNtryInf(), 280)
+                    truncateNullable(entry.getAddtlNtryInf(), 280),
+                    entryBankTxCode
             ));
             return;
         }
 
         boolean isBatchEntry = txDetails.size() > 1;
-        for (int txIndex = 0; txIndex < txDetails.size(); txIndex++) {
-            EntryTransaction10 tx = txDetails.get(txIndex);
-            ActiveOrHistoricCurrencyAndAmount amtNode = tx.getAmt() != null ? tx.getAmt() : entry.getAmt();
-            Money amount = extractPositiveMoney(amtNode);
+        if (isBatchEntry) {
+            validateBatchTransactionAmountsPresent(txDetails);
+        }
+
+        List<Money> resolvedAmounts = new ArrayList<>(txDetails.size());
+        List<CreditDebitIndicator> resolvedIndicators = new ArrayList<>(txDetails.size());
+        for (EntryTransaction10 tx : txDetails) {
+            Money amount = isBatchEntry
+                    ? extractPositiveMoney(tx.getAmt())
+                    : (tx.getAmt() != null ? extractPositiveMoney(tx.getAmt()) : entryAmount);
             CreditDebitIndicator indicator = tx.getCdtDbtInd() != null
                     ? mapIndicator(tx.getCdtDbtInd())
                     : entryIndicator;
+            resolvedAmounts.add(amount);
+            resolvedIndicators.add(indicator);
+        }
+
+        validateEntryAmountConsistency(entry, entryAmount, entryIndicator, txDetails, resolvedAmounts, resolvedIndicators);
+
+        for (int txIndex = 0; txIndex < txDetails.size(); txIndex++) {
+            EntryTransaction10 tx = txDetails.get(txIndex);
+            Money amount = resolvedAmounts.get(txIndex);
+            CreditDebitIndicator indicator = resolvedIndicators.get(txIndex);
+            String bankTxCode = firstNonBlank(extractBankTxCode(tx.getBkTxCd()), entryBankTxCode);
 
             TransactionReferences6 refs = tx.getRefs();
             String txAcctSvcrRef = refs != null ? normalizePlaceholderId(refs.getAcctSvcrRef()) : null;
@@ -224,9 +247,84 @@ public class ProwideIso20022ParserAdapter implements Iso20022ParserPort {
                     truncateNullable(extractedRef.normalizedReference(), 35),
                     debtorName,
                     truncateNullable(debtorIban, 34),
-                    unstructured
+                    unstructured,
+                    bankTxCode
             ));
         }
+    }
+
+    private void validateBatchTransactionAmountsPresent(List<EntryTransaction10> txDetails) {
+        List<String> missingPositions = new ArrayList<>();
+        for (int i = 0; i < txDetails.size(); i++) {
+            ActiveOrHistoricCurrencyAndAmount amt = txDetails.get(i).getAmt();
+            if (amt == null || amt.getValue() == null || amt.getCcy() == null || amt.getCcy().isBlank()) {
+                missingPositions.add("#" + (i + 1));
+            }
+        }
+        if (!missingPositions.isEmpty()) {
+            throw new Iso20022ParsingException(
+                    ("ISO 20022 multi-transaction <Ntry> (%d TxDtls) is missing mandatory <TxDtls>/<Amt> at position(s) %s; "
+                            + "refusing fallback to entry total")
+                            .formatted(txDetails.size(), String.join(", ", missingPositions)));
+        }
+    }
+
+    /**
+     * Cross-checks <Ntry>/<Amt> against the net sum of <TxDtls>/<Amt> when all transactions share
+     * the entry currency and no <Chrgs> or <AmtDtls> (FX/gross-net) adjustments are present.
+     */
+    private void validateEntryAmountConsistency(
+            ReportEntry10 entry,
+            Money entryAmount,
+            CreditDebitIndicator entryIndicator,
+            List<EntryTransaction10> txDetails,
+            List<Money> resolvedAmounts,
+            List<CreditDebitIndicator> resolvedIndicators
+    ) {
+        if (entry.getChrgs() != null || entry.getAmtDtls() != null) {
+            return;
+        }
+        for (int i = 0; i < txDetails.size(); i++) {
+            EntryTransaction10 tx = txDetails.get(i);
+            if (tx.getChrgs() != null || tx.getAmtDtls() != null) {
+                return;
+            }
+            if (resolvedAmounts.get(i).currency() != entryAmount.currency()) {
+                return;
+            }
+        }
+
+        BigDecimal netSum = BigDecimal.ZERO;
+        for (int i = 0; i < resolvedAmounts.size(); i++) {
+            BigDecimal txAmount = resolvedAmounts.get(i).amount();
+            if (resolvedIndicators.get(i) == entryIndicator) {
+                netSum = netSum.add(txAmount);
+            } else {
+                netSum = netSum.subtract(txAmount);
+            }
+        }
+
+        if (netSum.compareTo(entryAmount.amount()) != 0) {
+            throw new Iso20022ParsingException(
+                    "ISO 20022 <Ntry> amount (%s) is inconsistent with net <TxDtls> sum (%s %s across %d transaction(s))"
+                            .formatted(entryAmount, entryAmount.currency(), netSum.toPlainString(), txDetails.size()));
+        }
+    }
+
+    private String extractBankTxCode(BankTransactionCodeStructure4 bkTxCd) {
+        if (bkTxCd == null || bkTxCd.getDomn() == null) {
+            return null;
+        }
+        BankTransactionCodeStructure5 domn = bkTxCd.getDomn();
+        BankTransactionCodeStructure6 fmly = domn.getFmly();
+        if (domn.getCd() == null || domn.getCd().isBlank()
+                || fmly == null
+                || fmly.getCd() == null || fmly.getCd().isBlank()
+                || fmly.getSubFmlyCd() == null || fmly.getSubFmlyCd().isBlank()) {
+            return null;
+        }
+        String combined = domn.getCd().trim() + "/" + fmly.getCd().trim() + "/" + fmly.getSubFmlyCd().trim();
+        return truncate(combined.toUpperCase(Locale.ROOT), 32);
     }
 
     /**

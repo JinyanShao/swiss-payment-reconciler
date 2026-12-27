@@ -71,6 +71,9 @@ public class BankTransactionJpaEntity {
     @Column(name = "remittance_unstructured", length = 280)
     private String remittanceUnstructured;
 
+    @Column(name = "bank_tx_code", length = 32)
+    private String bankTxCode;
+
     @Column(name = "imported_at", nullable = false, updatable = false)
     private Instant importedAt;
 
@@ -97,6 +100,7 @@ public class BankTransactionJpaEntity {
             String debtorName,
             String debtorIban,
             String remittanceUnstructured,
+            String bankTxCode,
             Instant importedAt
     ) {
         this.id = id;
@@ -118,6 +122,7 @@ public class BankTransactionJpaEntity {
         this.debtorName = debtorName;
         this.debtorIban = debtorIban;
         this.remittanceUnstructured = remittanceUnstructured;
+        this.bankTxCode = bankTxCode;
         this.importedAt = importedAt;
     }
 
@@ -140,5 +145,6 @@ public class BankTransactionJpaEntity {
     public String getDebtorName() { return debtorName; }
     public String getDebtorIban() { return debtorIban; }
     public String getRemittanceUnstructured() { return remittanceUnstructured; }
+    public String getBankTxCode() { return bankTxCode; }
     public Instant getImportedAt() { return importedAt; }
 }

@@ -41,16 +41,31 @@ public class ReconciliationEngine {
         }
 
         if (transaction.creditDebitIndicator() == CreditDebitIndicator.DBIT) {
-            JournalEntry bankChargeEntry = LedgerPostingFactory.forBankDebitCharge(transaction, now);
+            if (transaction.isExplicitBankCharge()) {
+                JournalEntry bankChargeEntry = LedgerPostingFactory.forBankDebitCharge(transaction, now);
+                return new ReconciliationDecision(
+                        ReconciliationOutcome.IGNORED_NON_CREDIT,
+                        Optional.empty(),
+                        Optional.of(bankChargeEntry),
+                        zero,
+                        zero,
+                        zero,
+                        false,
+                        "Explicit ISO 20022 bank charge (%s) posted to bank charges (6940); excluded from receivable matching"
+                                .formatted(transaction.bankTxCode())
+                );
+            }
+            String codeInfo = transaction.bankTxCode() != null ? transaction.bankTxCode() : "UNSPECIFIED";
             return new ReconciliationDecision(
                     ReconciliationOutcome.IGNORED_NON_CREDIT,
                     Optional.empty(),
-                    Optional.of(bankChargeEntry),
+                    Optional.empty(),
                     zero,
                     zero,
                     zero,
-                    false,
-                    "Debit bank movement posted to bank charges (6940); excluded from receivable matching"
+                    true,
+                    "Outgoing debit (%s) is outside automated AR/bank-charge scope; no ledger entry posted and flagged for manual review"
+                            .formatted(codeInfo)
             );
         }
 
