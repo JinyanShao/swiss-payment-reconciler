@@ -4,6 +4,7 @@ import ch.jinyanshao.reconciler.application.port.out.BankTransactionRepositoryPo
 import ch.jinyanshao.reconciler.application.port.out.InvoiceRepositoryPort;
 import ch.jinyanshao.reconciler.application.port.out.LedgerRepositoryPort;
 import ch.jinyanshao.reconciler.application.port.out.ReconciliationRepositoryPort;
+import ch.jinyanshao.reconciler.domain.exception.DomainValidationException;
 import ch.jinyanshao.reconciler.domain.model.AccountCode;
 import ch.jinyanshao.reconciler.domain.model.BankTransaction;
 import ch.jinyanshao.reconciler.domain.model.CreditDebitIndicator;
@@ -35,8 +36,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ManualResolutionAuditAndMetricsTest {
@@ -132,29 +136,66 @@ class ManualResolutionAuditAndMetricsTest {
     }
 
     @Test
-    @DisplayName("Records createdBy actor on ledger reversal and increments reversal counter")
+    @DisplayName("Records createdBy actor on standalone BANK_CHARGE reversal and increments reversal counter")
     void recordsCreatedByOnReversalAndIncrementsCounter() {
         JournalEntry original = JournalEntry.create(
-                JournalEntryType.INVOICE_ISSUED,
-                "INV-REV-1",
-                "Issue invoice",
+                JournalEntryType.BANK_CHARGE,
+                "TX-FEE-1",
+                "Bank clearing fee",
                 LocalDate.of(2026, 12, 1),
                 Currency.CHF,
                 NOW,
                 List.of(
-                        new JournalLine(UUID.randomUUID(), AccountCode.ACCOUNTS_RECEIVABLE,
-                                EntrySide.DEBIT, Money.of("100.00", Currency.CHF), "AR"),
-                        new JournalLine(UUID.randomUUID(), AccountCode.OPERATING_REVENUE,
-                                EntrySide.CREDIT, Money.of("100.00", Currency.CHF), "Rev")
+                        new JournalLine(UUID.randomUUID(), AccountCode.BANK_CHARGES,
+                                EntrySide.DEBIT, Money.of("15.00", Currency.CHF), "Fee"),
+                        new JournalLine(UUID.randomUUID(), AccountCode.BANK,
+                                EntrySide.CREDIT, Money.of("15.00", Currency.CHF), "Bank")
                 )
         );
         when(ledgerRepository.findById(original.id())).thenReturn(Optional.of(original));
         when(ledgerRepository.existsByReversalOfEntryId(original.id())).thenReturn(false);
         when(ledgerRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        JournalEntry reversal = service.reverseJournalEntry(original.id(), "Duplicate entry", "bob.controller");
+        JournalEntry reversal = service.reverseJournalEntry(original.id(), "Fee refunded by bank", "bob.controller");
 
         assertThat(reversal.createdBy()).isEqualTo("bob.controller");
         assertThat(meterRegistry.get("reconciler.ledger.reversals").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("Rejects direct GL reversal of sub-ledger journal entries to preserve accounting consistency")
+    void rejectsDirectReversalOfSubLedgerJournalEntries() {
+        List<JournalEntryType> disallowed = List.of(
+                JournalEntryType.INVOICE_ISSUED,
+                JournalEntryType.PAYMENT_SETTLEMENT,
+                JournalEntryType.PAYMENT_OVERPAYMENT,
+                JournalEntryType.SUSPENSE_RECEIPT,
+                JournalEntryType.MANUAL_ALLOCATION,
+                JournalEntryType.REVERSAL
+        );
+
+        for (JournalEntryType type : disallowed) {
+            JournalEntry entry = JournalEntry.create(
+                    type,
+                    "REF-" + type.name(),
+                    "Test " + type.name(),
+                    LocalDate.of(2026, 12, 1),
+                    Currency.CHF,
+                    NOW,
+                    List.of(
+                            new JournalLine(UUID.randomUUID(), AccountCode.BANK,
+                                    EntrySide.DEBIT, Money.of("100.00", Currency.CHF), "Dr"),
+                            new JournalLine(UUID.randomUUID(), AccountCode.ACCOUNTS_RECEIVABLE,
+                                    EntrySide.CREDIT, Money.of("100.00", Currency.CHF), "Cr")
+                    )
+            );
+            when(ledgerRepository.findById(entry.id())).thenReturn(Optional.of(entry));
+
+            assertThatThrownBy(() -> service.reverseJournalEntry(entry.id(), "Should fail", "auditor"))
+                    .isInstanceOf(DomainValidationException.class);
+        }
+
+        verify(ledgerRepository, never()).save(any());
+        assertThat(meterRegistry.find("reconciler.ledger.reversals").counter()).isNull();
     }
 }

@@ -348,6 +348,7 @@
         container.innerHTML = state.ledgerEntries.slice().reverse().map(entry => {
             const isReversal = Boolean(entry.reversalOfEntryId);
             const alreadyReversed = reversedIds.has(entry.id);
+            const canDirectReverse = entry.entryType === 'BANK_CHARGE' && !isReversal && !alreadyReversed;
             return `
                 <div class="journal-entry">
                     <div class="journal-entry-head">
@@ -358,7 +359,7 @@
                         </div>
                         <div>
                             ${isReversal ? '<span class="state-text is-err">REVERSAL</span>' : ''}
-                            ${!isReversal && !alreadyReversed ? `<button class="btn btn-sm" data-reverse="${escapeHtml(entry.id)}" type="button">Contre-passer</button>` : ''}
+                            ${canDirectReverse ? `<button class="btn btn-sm" data-reverse="${escapeHtml(entry.id)}" type="button">Contre-passer</button>` : ''}
                             ${alreadyReversed ? '<span class="state-text">ANNULÉE</span>' : ''}
                         </div>
                     </div>
@@ -669,7 +670,10 @@
                 showToast('Jeu de données suisse initialisé.');
                 await refreshAll();
             } catch (err) {
-                showToast(`Erreur : ${err.message}`, 'error');
+                const msg = err.status === 404
+                    ? 'Sandbox désactivé par défaut (démarrez avec SANDBOX_ENABLED=true dans un environnement local isolé).'
+                    : `Erreur : ${err.message}`;
+                showToast(msg, 'error');
             }
         });
 
@@ -681,7 +685,10 @@
                 showToast('Base transactionnelle vidée.');
                 await refreshAll();
             } catch (err) {
-                showToast(`Erreur : ${err.message}`, 'error');
+                const msg = err.status === 404
+                    ? 'Sandbox désactivé par défaut (démarrez avec SANDBOX_ENABLED=true dans un environnement local isolé).'
+                    : `Erreur : ${err.message}`;
+                showToast(msg, 'error');
             }
         });
 
