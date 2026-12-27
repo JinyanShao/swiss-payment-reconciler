@@ -7,7 +7,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.3-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![ISO 20022](https://img.shields.io/badge/ISO%2020022-camt.054%20%2F%20camt.053%20v08-1F2937)](#iso-20022-and-swiss-payment-standards)
-[![JaCoCo](https://img.shields.io/badge/Line%20Coverage-89.6%25-16A34A)](#quality-and-test-coverage)
+[![JaCoCo](https://img.shields.io/badge/Line%20Coverage-89.8%25-16A34A)](#quality-and-test-coverage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A scoped Java 21 / Spring Boot 4 backend prototype for Swiss accounts-receivable (AR) reconciliation: QR-Bill generation (via `qrbill-generator`), ISO 20022 intraday (`camt.054.001.08`) and end-of-day (`camt.053.001.08`) ingestion, deterministic receivable matching with manual-review suggestions, and a 6-account append-only double-entry ledger modeled on the Swiss SME chart of accounts (Kontenrahmen KMU).
@@ -94,7 +94,7 @@ Runs unit tests, ArchUnit rules, Flyway migrations against a real PostgreSQL 16 
 
 ### Quality and Test Coverage
 
-In GitHub Actions CI, **54 executed tests** (57 discovered; 3 opt-in PostgreSQL 16 matrix suites gated behind `-Dpg16.lab=true` are skipped by default) pass with zero failures across ArchUnit, domain, ISO 20022 parser, QR-Bill generator, and real PostgreSQL 16 Testcontainers integration tests including deterministic barrier-based concurrency checks. JaCoCo line coverage is **89.6%** (`2,004 / 2,237` lines; branch coverage: `66.1%`), with core packages above the 85% gate (`application.service`: 88.9%, `domain.model`: 86.4%, `domain.service`: 93.3%).
+In GitHub Actions CI, **77 executed tests** (80 discovered; 3 opt-in PostgreSQL 16 matrix suites gated behind `-Dpg16.lab=true` are skipped by default) pass with zero failures across ArchUnit, domain, ISO 20022 parser, QR-Bill generator, and real PostgreSQL 16 Testcontainers integration tests including deterministic barrier-based concurrency checks. JaCoCo line coverage is **89.8%** (`2,084 / 2,320` lines; branch coverage: `67.2%`), with core packages above the 85% gate (`application.service`: 89.3%, `domain.model`: 86.4%, `domain.service`: 93.8%).
 
 ![JaCoCo package coverage report](docs/media/jacoco-coverage.png)
 

@@ -7,7 +7,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.3-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![ISO 20022](https://img.shields.io/badge/ISO%2020022-camt.054%20%2F%20camt.053%20v08-1F2937)](#iso-20022-et-standards-de-paiement-suisses)
-[![JaCoCo](https://img.shields.io/badge/Couverture%20lignes-89.6%25-16A34A)](#qualité-et-couverture-de-tests)
+[![JaCoCo](https://img.shields.io/badge/Couverture%20lignes-89.8%25-16A34A)](#qualité-et-couverture-de-tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Prototype backend Java 21 / Spring Boot 4 dédié à la réconciliation des créances clients (AR) en Suisse : émission de factures avec génération de QR-factures (via `qrbill-generator`), import d'avis intrajournaliers ISO 20022 (`camt.054.001.08`) et d'extraits de fin de journée (`camt.053.001.08`), lettrage automatique des encaissements et grand livre en partie double immuable sur un sous-ensemble de 6 comptes du plan comptable suisse PME.
@@ -114,7 +114,7 @@ Cette commande lance les tests unitaires, les règles ArchUnit, les migrations F
 
 ### Qualité et couverture de tests
 
-En CI GitHub Actions, **54 tests exécutés** (sur 57 découverts ; 3 bancs de matrice PostgreSQL 16 opt-in via `-Dpg16.lab=true` sont ignorés par défaut) passent sans échec (ArchUnit, domaine, parseur ISO 20022, générateur QR-Bill et intégration Testcontainers PostgreSQL 16 incluant des tests de concurrence à barrière déterministe). La couverture de lignes globale mesurée par JaCoCo atteint **89,6 %** (`2 004 / 2 237` lignes ; branches : `66,1 %`), avec chaque package cœur au-dessus de 85 % (`application.service` : 88,9 %, `domain.model` : 86,4 %, `domain.service` : 93,3 %).
+En CI GitHub Actions, **77 tests exécutés** (sur 80 découverts ; 3 bancs de matrice PostgreSQL 16 opt-in via `-Dpg16.lab=true` sont ignorés par défaut) passent sans échec (ArchUnit, domaine, parseur ISO 20022, générateur QR-Bill et intégration Testcontainers PostgreSQL 16 incluant des tests de concurrence à barrière déterministe). La couverture de lignes globale mesurée par JaCoCo atteint **89,8 %** (`2 084 / 2 320` lignes ; branches : `67,2 %`), avec chaque package cœur au-dessus de 85 % (`application.service` : 89,3 %, `domain.model` : 86,4 %, `domain.service` : 93,8 %).
 
 ![Rapport de couverture JaCoCo par package](docs/media/jacoco-coverage.png)
 
