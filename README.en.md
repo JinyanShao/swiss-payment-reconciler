@@ -10,7 +10,7 @@
 [![JaCoCo](https://img.shields.io/badge/Line%20Coverage-89.6%25-16A34A)](#quality-and-test-coverage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A Java 21 / Spring Boot 4 backend service covering the end-to-end Swiss accounts-receivable and bank reconciliation lifecycle: SIX-compliant QR-Bill generation, ISO 20022 intraday (`camt.054.001.08`) and end-of-day (`camt.053.001.08`) ingestion, deterministic receivable matching with smart manual-review suggestions, and an append-only double-entry general ledger modeled on the Swiss SME chart of accounts (Kontenrahmen KMU).
+A scoped Java 21 / Spring Boot 4 backend prototype for Swiss accounts-receivable (AR) reconciliation: QR-Bill generation (via `qrbill-generator`), ISO 20022 intraday (`camt.054.001.08`) and end-of-day (`camt.053.001.08`) ingestion, deterministic receivable matching with manual-review suggestions, and a 6-account append-only double-entry ledger modeled on the Swiss SME chart of accounts (Kontenrahmen KMU).
 
 ## Live Demo
 
@@ -43,11 +43,15 @@ flowchart LR
     Jpa --> Pg[("PostgreSQL 16")]
 ```
 
-### 2. ISO 20022 and Swiss Payment Standards
+### 2. Supported ISO 20022 Formats and Swiss Payment Rules
 
-- **SIX SPS 2025/2026 Compliance**: Validates CH/LI IBANs via ISO 13616 Modulo 97 (`02..98`), distinguishes QR-IBANs (`30000–31999`), enforces 27-digit QRR (recursive Mod-10) with QR-IBAN and ISO 11649 SCOR (`RFxx`) with standard IBAN, plus structured postal addresses.
-- **QR-Bill Generation**: Produces official PDF and SVG payment slips in `DE`, `FR`, `IT`, and `EN` (`CHF` / `EUR`) via `net.codecrete.qrbill:qrbill-generator`.
-- **Hardened XML Ingestion**: Caps payloads at 5 MB and runs a pre-parse DOM guard blocking `DOCTYPE` / external entities (XXE and *Billion Laughs* protection), preserving declared encoding (`ISO-8859-1` included), ignoring non-booked entries (`PDNG` / `INFO`), and rejecting legacy `.04` schemas with RFC 9457 `ProblemDetail`.
+- **Implemented SIX SPS Rules (Scoped Subset)**:
+  - Supported XML schemas: **`camt.054.001.08`** and **`camt.053.001.08`** only; legacy `.04` schemas and unsupported namespaces are rejected with HTTP `422` (`ProblemDetail`).
+  - Supported currencies: **`CHF`** and **`EUR`**.
+  - IBAN & references: validates CH/LI IBANs via ISO 13616 Modulo 97 (`02..98`), distinguishes QR-IBANs (`30000–31999`), enforces 27-digit QRR (recursive Mod-10) with QR-IBAN and ISO 11649 SCOR (`RFxx`) with standard IBAN, plus structured postal addresses.
+- **QR-Bill Generation**: Produces PDF and SVG payment slips in `DE`, `FR`, `IT`, and `EN` (`CHF` / `EUR`) via `net.codecrete.qrbill:qrbill-generator`.
+- **Hardened XML Ingestion & Batch Amount Validation**: Caps payloads at 5 MB, runs a pre-parse DOM guard blocking `DOCTYPE` / external entities (XXE and *Billion Laughs* protection), preserves declared encoding (`ISO-8859-1` included), ignores non-booked entries (`PDNG` / `INFO`), requires explicit `<TxDtls>/<Amt>` on every transaction inside multi-transaction batch entries (refusing fallback to `<Ntry>/<Amt>`), and cross-checks `<Ntry>/<Amt>` against the net sum of `<TxDtls>/<Amt>` for same-currency entries without `<Chrgs>` or `<AmtDtls>`.
+- **Explicit Debit (`DBIT`) Classification**: Only `DBIT` movements carrying an explicit structured ISO 20022 `<BkTxCd>` bank-charge code (family `CHRG` or sub-family `CHRG`/`FEES`, e.g., `ACMT/MDOP/CHRG`) are automatically posted to `6940 Bank Charges`. All other outgoing debits (e.g., supplier transfers `PMNT/ICDT/STDO`, payroll, or uncoded debits) are never silently classified as bank fees—they produce no ledger entry and route to the manual review queue (`/acknowledge`).
 
 ![Swiss QR-Bill sample generated in French with QRR and QR-IBAN](docs/media/qrbill-fr-sample.png)
 
@@ -61,8 +65,17 @@ flowchart LR
 ### 4. Immutable Double-Entry Ledger, Audit & Observability
 
 - Every `JournalEntry` enforces `SUM(DEBIT) == SUM(CREDIT)`, backed by PostgreSQL `BEFORE UPDATE OR DELETE` triggers and a partial unique index preventing duplicate reversals.
+- **Sub-ledger vs. GL reversal boundary**: Direct GL reversal (`POST /api/v1/ledger/entries/{entryId}/reverse`) is restricted to standalone GL entries (`BANK_CHARGE`) so raw ledger reversals cannot desynchronize invoice balances or `1090` suspense records. Open invoices are cancelled atomically via `POST /api/v1/invoices/{id}/cancel`; automated payment/allocation reversal is intentionally out of scope.
 - Manual resolutions (`allocate`, `acknowledge`) and ledger reversals (`reverse`) record `resolved_by` / `created_by` from the `X-Actor` header.
-- Business metrics (`reconciler.manual_review.pending` gauge, `reconciler.manual_review.resolved`, `reconciler.ledger.reversals`, `reconciler.transactions.processed`, `reconciler.imports.replay`) are exposed at `/actuator/metrics` and `/actuator/prometheus`.
+- Business metrics (`reconciler.manual_review.pending` gauge, `reconciler.manual_review.resolved`, `reconciler.ledger.reversals`, `reconciler.transactions.processed`, `reconciler.imports.replay`, `reconciler.optimistic_lock.*`) are exposed via `/actuator/metrics` and `/actuator/prometheus` (backed by `micrometer-registry-prometheus`).
+
+## Scope & Non-Goals
+
+This repository is a **scoped backend engineering prototype** focused on accounts-receivable payment reconciliation—not a production-certified banking or ERP platform:
+
+- **Not certified for statutory accounting or banking**: No formal SIX certification, no VAT/MWST handling, FX revaluation, fiscal period close, or Swiss OR/GeBüV statutory audit compliance.
+- **Security model**: No authentication/authorization, RBAC, multi-tenancy, or encryption at rest (`X-Actor` is an unauthenticated header for audit demonstration). Destructive sandbox endpoints (`/api/v1/sandbox/seed` and `/reset`, which run `TRUNCATE ... CASCADE`) are **disabled by default** (`SANDBOX_ENABLED=false`).
+- **Out-of-scope payment flows**: No Accounts Payable (supplier invoices, payroll, tax transfers), no automated payment-unallocation workflow for bank recalls (`RvslInd=true` enters manual review), and no `pain.001`, `camt.052`, or EBICS/SWIFT transport integration.
 
 ## Running Locally
 
@@ -85,19 +98,35 @@ In GitHub Actions CI, **54 executed tests** (57 discovered; 3 opt-in PostgreSQL 
 
 ![JaCoCo package coverage report](docs/media/jacoco-coverage.png)
 
-### Start the API with PostgreSQL
+### Start the API with PostgreSQL (Safe Default)
 
 ```bash
 docker compose up -d postgres
 ./mvnw spring-boot:run
 ```
 
-- **Interactive Workbench & Chaos Sandbox**: `http://localhost:8080/` (click **Démo Suisse** in the sidebar to seed a complete Swiss SME dataset)
+Or run the full containerized stack (`postgres:16-alpine` on port `5432` + API on port `8080`):
+
+```bash
+docker compose up --build
+```
+
+> **Sandbox safety**: By default (`SANDBOX_ENABLED=false`, including in `docker-compose.yml`), `/api/v1/sandbox/seed` and `/api/v1/sandbox/reset` are not registered (`404`). To enable the interactive **Démo Suisse** / **Reset** buttons in an isolated local demo environment, opt in explicitly:
+>
+> ```bash
+> SANDBOX_ENABLED=true ./mvnw spring-boot:run
+> ```
+
+Once running:
+
+- **Interactive Workbench**: `http://localhost:8080/`
 - Swagger UI: `http://localhost:8080/swagger-ui.html`
 - OpenAPI spec: `http://localhost:8080/v3/api-docs`
-- Health & metrics: `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`, `http://localhost:8080/actuator/prometheus`
+- Actuator & observability (`health`, `info`, `metrics`, `prometheus`): `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`, `http://localhost:8080/actuator/prometheus` (`health.show-details` is set to `when_authorized`)
 
-### Run the End-to-End Demo Script
+### Run the End-to-End Demo Script (No Sandbox Required)
+
+Works against a running local instance even with `SANDBOX_ENABLED=false`:
 
 ```bash
 ./scripts/demo.sh
@@ -135,10 +164,10 @@ The application serves a built-in Swiss reconciliation workbench (`src/main/reso
 | `POST` | `/api/v1/reconciliation/manual-review/{recordId}/allocate` | Allocate suspense receipt to an open invoice (supports `X-Actor` audit header) |
 | `POST` | `/api/v1/reconciliation/manual-review/{recordId}/acknowledge` | Acknowledge a non-suspense review item (supports `X-Actor` audit header) |
 | `GET` | `/api/v1/ledger/entries` | List immutable general ledger entries |
-| `POST` | `/api/v1/ledger/entries/{entryId}/reverse` | Post an opposite-side reversal entry (supports `X-Actor` audit header) |
+| `POST` | `/api/v1/ledger/entries/{entryId}/reverse` | Post an opposite-side reversal for a standalone GL entry (`BANK_CHARGE`; supports `X-Actor`) |
 | `GET` | `/api/v1/ledger/trial-balance` | Compute real-time Swiss KMU trial balance (`?currency=CHF\|EUR`) |
-| `POST` | `/api/v1/sandbox/seed` | Reset and seed a Swiss SME demo dataset (when `reconciler.sandbox.enabled=true`) |
-| `POST` | `/api/v1/sandbox/reset` | Clear transactional sandbox tables |
+| `POST` | `/api/v1/sandbox/seed` | Reset and seed a demo dataset (only when `SANDBOX_ENABLED=true`) |
+| `POST` | `/api/v1/sandbox/reset` | Clear transactional sandbox tables (only when `SANDBOX_ENABLED=true`) |
 
 ## License
 
