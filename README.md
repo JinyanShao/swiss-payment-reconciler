@@ -7,10 +7,10 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.3-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![ISO 20022](https://img.shields.io/badge/ISO%2020022-camt.054%20%2F%20camt.053%20v08-1F2937)](#iso-20022-et-standards-de-paiement-suisses)
-[![JaCoCo](https://img.shields.io/badge/Couverture%20lignes-89.6%25-16A34A)](#qualité-et-couverture-de-tests)
+[![JaCoCo](https://img.shields.io/badge/Couverture%20lignes-89.8%25-16A34A)](#qualité-et-couverture-de-tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-J'ai développé ce service backend Java pour couvrir le cycle complet d'encaissement et de réconciliation bancaire en Suisse : émission de QR-factures conformes aux directives SIX, import d'avis intrajournaliers ISO 20022 (`camt.054.001.08`) et d'extraits de fin de journée (`camt.053.001.08`), lettrage automatique des créances clients et tenue d'un grand livre en partie double strictement immuable basé sur le plan comptable suisse PME.
+Prototype backend Java 21 / Spring Boot 4 dédié à la réconciliation des créances clients (AR) en Suisse : émission de factures avec génération de QR-factures (via `qrbill-generator`), import d'avis intrajournaliers ISO 20022 (`camt.054.001.08`) et d'extraits de fin de journée (`camt.053.001.08`), lettrage automatique des encaissements et grand livre en partie double immuable sur un sous-ensemble de 6 comptes du plan comptable suisse PME.
 
 ## Aperçu en action
 
@@ -26,7 +26,7 @@ La plupart des exemples de paiement s'arrêtent à la lecture d'un fichier XML o
 
 - Un même encaissement arrive en cours de journée dans un avis groupé `camt.054`, puis réapparaît le soir dans l'extrait `camt.053`.
 - Un client règle une facture en plusieurs acomptes, verse un trop-perçu, paie sans référence QR ou envoie des euros pour une facture en CHF.
-- Les extraits bancaires mélangent aussi des frais débités (`DBIT`), des annulations (`RvslInd=true`), des mouvements en attente (`PDNG`) et plusieurs comptes dans un même fichier.
+- Les extraits bancaires mélangent aussi des frais bancaires (`DBIT` codifiés `CHRG`/`FEES`), d'autres débits sortants hors périmètre AR, des annulations (`RvslInd=true`), des mouvements en attente (`PDNG`) et plusieurs comptes dans un même fichier.
 - Une écriture comptable validée ne doit jamais être modifiée ni supprimée en place.
 
 J'ai voulu concevoir une base de code Java 21 / Spring Boot 4 / PostgreSQL où ces règles métier sont modélisées explicitement dans le domaine et vérifiées sur une vraie base de données.
@@ -54,11 +54,15 @@ flowchart LR
     Jpa --> Pg[("PostgreSQL 16")]
 ```
 
-### 2. ISO 20022 et standards de paiement suisses
+### 2. Formats ISO 20022 et règles suisses prises en charge
 
-- **Conformité SIX SPS 2025/2026** : je valide les IBAN CH/LI par contrôle Modulo 97 ISO 13616 (`02..98`), je distingue les QR-IBAN via la plage d'identifiants bancaires `30000–31999`, j'impose une référence QRR à 27 chiffres (Modulo 10 récursif) avec un QR-IBAN et une référence SCOR ISO 11649 (`RFxx`) avec un IBAN classique, ainsi que des adresses postales structurées.
-- **Génération de QR-factures** : j'utilise `net.codecrete.qrbill:qrbill-generator` pour produire les bulletins PDF et SVG officiels en DE, FR, IT et EN, en CHF ou en EUR.
-- **Sécurisation de l'import XML** : avant de confier un fichier à `pw-iso20022`, je borne le flux entrant à 5 Mo et j'exécute une pré-validation DOM qui bloque `DOCTYPE` et les entités externes (protection XXE et *Billion Laughs*), respecte l'encodage déclaré (y compris `ISO-8859-1`), ignore les écritures non comptabilisées (`PDNG` / `INFO`) et rejette les anciens schémas `.04` via des réponses RFC 9457 `ProblemDetail`.
+- **Formats et règles SIX SPS pris en charge (périmètre ciblé)** :
+  - Messages XML supportés : **`camt.054.001.08`** et **`camt.053.001.08`** uniquement ; les schémas hérités `.04` et tout autre espace de noms sont rejetés en HTTP `422` (`ProblemDetail`).
+  - Devises prises en charge : **`CHF`** et **`EUR`**.
+  - IBAN & références : validation CH/LI Modulo 97 ISO 13616 (`02..98`), distinction QR-IBAN (`30000–31999`), couplage obligatoire QR-IBAN + référence QRR à 27 chiffres (Modulo 10 récursif) ou IBAN classique + référence SCOR ISO 11649 (`RFxx`), et adresses postales structurées.
+- **Génération de QR-factures** : utilisation de `net.codecrete.qrbill:qrbill-generator` pour produire des bulletins PDF et SVG en `DE`, `FR`, `IT` et `EN`.
+- **Durcissement et validation XML** : limite de 5 Mo, pré-validation DOM bloquant `DOCTYPE` et les entités externes (protection XXE et *Billion Laughs*), respect de l'encodage déclaré (y compris `ISO-8859-1`), filtrage des écritures non comptabilisées (`PDNG` / `INFO`), obligation d'un `<TxDtls>/<Amt>` individuel dans les lots multi-transactions (sans repli sur le total `<Ntry>/<Amt>`) et contrôle de cohérence entre `<Ntry>/<Amt>` et la somme nette des `<TxDtls>/<Amt>` pour les écritures mono-devise sans `<Chrgs>` ni `<AmtDtls>`.
+- **Classification explicite des débits (`DBIT`)** : seuls les débits portant un code ISO 20022 structuré `<BkTxCd>` de frais bancaires (famille `CHRG` ou sous-famille `CHRG`/`FEES`, ex. `ACMT/MDOP/CHRG`) sont passés automatiquement en `6940 Frais bancaires`. Tous les autres débits sortants (virements fournisseurs `PMNT/ICDT/STDO`, salaires, débits sans `<BkTxCd>`) ne sont pas comptabilisés en frais et sont orientés vers la file de revue manuelle (`/acknowledge`).
 
 ![Exemple de QR-facture suisse générée en français avec référence QRR et QR-IBAN](docs/media/qrbill-fr-sample.png)
 
@@ -68,9 +72,11 @@ flowchart LR
 - **Niveau transaction (inter-messages)** : chaque mouvement est protégé par une contrainte unique `(account_iban, idempotency_key)` par compte. Ainsi, un crédit reçu en `camt.054` puis repris dans le `camt.053` du soir est ignoré comme doublon, tandis que plusieurs transactions distinctes au sein d'une écriture groupée `<Ntry>` ne peuvent pas entrer en collision sur une référence de lot commune.
 - **Verrouillage optimiste & métriques** : `invoices` et `reconciliation_records` portent chacun une colonne `@Version`. Chaque transaction bancaire est traitée dans sa propre frontière `REQUIRES_NEW` avec jusqu'à 5 tentatives bornées par défaut (1 initiale + 4 relances avec *jitter*), en exposant séparément `reconciler.optimistic_lock.conflicts`, `.retries` et `.exhausted` (`conflicts == retries + exhausted`). Sur l'affectation manuelle, les conflits `409 Conflict` échouent rapidement sans relance aveugle afin que l'opérateur revalide l'état courant de la facture et du compte d'attente `1090`.
 
-### 4. Grand livre en partie double immuable (Plan comptable suisse PME)
+### 4. Grand livre en partie double immuable (sous-ensemble PME — 6 comptes)
 
 Chaque `JournalEntry` vérifie dès sa construction qu'elle contient au moins deux lignes, une devise unique, des montants strictement positifs et `SOMME(DÉBIT) == SOMME(CRÉDIT)`. Côté base de données, des triggers PostgreSQL `BEFORE UPDATE OR DELETE` bloquent toute altération directe de `journal_entries` et `journal_lines`, et un index unique partiel empêche de contre-passer deux fois la même écriture.
+
+Afin d'éviter toute désynchronisation entre les sous-livres (factures, lettrages, suspens `1090`) et le grand livre, la contre-passation directe (`POST /api/v1/ledger/entries/{entryId}/reverse`) est limitée aux écritures autonomes (`BANK_CHARGE`). Les factures ouvertes s'annulent atomiquement via `POST /api/v1/invoices/{id}/cancel`, tandis que les écritures liées aux paiements et au compte d'attente (`PAYMENT_SETTLEMENT`, `PAYMENT_OVERPAYMENT`, `SUSPENSE_RECEIPT`, `MANUAL_ALLOCATION`) ne peuvent pas être contre-passées isolément.
 
 | Événement métier | Débit | Crédit |
 | :--- | :--- | :--- |
@@ -79,8 +85,17 @@ Chaque `JournalEntry` vérifie dès sa construction qu'elle contient au moins de
 | Trop-perçu | `1020 Banque` | `1100 Créances clients` + `2050 Trop-perçus clients` |
 | Encaissement non identifié | `1020 Banque` | `1090 Compte d'attente` |
 | Affectation manuelle du suspens | `1090 Compte d'attente` | `1100 Créances clients` (+ `2050` si excédent) |
-| Frais bancaires (`DBIT`) | `6940 Frais bancaires` | `1020 Banque` |
-| Annulation / correction | Écriture inverse (`REVERSAL`) | Liée par `reversal_of_entry_id` |
+| Frais bancaires (`DBIT` avec `BkTxCd` `CHRG`/`FEES`) | `6940 Frais bancaires` | `1020 Banque` |
+| Débit sortant hors périmètre / Annulation (`RvslInd=true`) | *(aucune écriture automatique)* | File de revue manuelle (`/acknowledge`) |
+| Annulation de facture ouverte / Contre-passation `BANK_CHARGE` | Écriture inverse (`REVERSAL`) | Liée par `reversal_of_entry_id` |
+
+## Périmètre et limites (Non-Goals)
+
+Ce dépôt est un **prototype d'ingénierie backend** centré sur la réconciliation des créances clients, et non une plateforme bancaire ou comptable certifiée pour la production :
+
+- **Hors périmètre réglementaire / comptable** : aucune certification SIX, aucune couverture TVA/MWST, réévaluation de change (FX), clôture d'exercice, ni conformité légale CO/GeBüV.
+- **Sécurité d'exécution** : pas d'authentification/RBAC, pas de multi-tenant ni de chiffrement PII au repos (`X-Actor` est un en-tête d'audit déclaratif). Les endpoints destructifs du sandbox (`/api/v1/sandbox/*`, qui exécutent `TRUNCATE ... CASCADE`) sont **désactivés par défaut** (`SANDBOX_ENABLED=false`).
+- **Hors périmètre fonctionnel** : pas de comptabilité fournisseurs (AP : factures fournisseurs, salaires, impôts), pas de workflow automatisé de rétrocession/annulation de paiement bancaire (`RvslInd=true` passe en revue manuelle), ni de `pain.001`, `camt.052` ou connecteur EBICS/SWIFT.
 
 ## Lancer le projet en local
 
@@ -99,27 +114,39 @@ Cette commande lance les tests unitaires, les règles ArchUnit, les migrations F
 
 ### Qualité et couverture de tests
 
-En CI GitHub Actions, **54 tests exécutés** (sur 57 découverts ; 3 bancs de matrice PostgreSQL 16 opt-in via `-Dpg16.lab=true` sont ignorés par défaut) passent sans échec (ArchUnit, domaine, parseur ISO 20022, générateur QR-Bill et intégration Testcontainers PostgreSQL 16 incluant des tests de concurrence à barrière déterministe). La couverture de lignes globale mesurée par JaCoCo atteint **89,6 %** (`2 004 / 2 237` lignes ; branches : `66,1 %`), avec chaque package cœur au-dessus de 85 % (`application.service` : 88,9 %, `domain.model` : 86,4 %, `domain.service` : 93,3 %).
+En CI GitHub Actions, **77 tests exécutés** (sur 80 découverts ; 3 bancs de matrice PostgreSQL 16 opt-in via `-Dpg16.lab=true` sont ignorés par défaut) passent sans échec (ArchUnit, domaine, parseur ISO 20022, générateur QR-Bill et intégration Testcontainers PostgreSQL 16 incluant des tests de concurrence à barrière déterministe). La couverture de lignes globale mesurée par JaCoCo atteint **89,8 %** (`2 084 / 2 320` lignes ; branches : `67,2 %`), avec chaque package cœur au-dessus de 85 % (`application.service` : 89,3 %, `domain.model` : 86,4 %, `domain.service` : 93,8 %).
 
 ![Rapport de couverture JaCoCo par package](docs/media/jacoco-coverage.png)
 
-### Démarrer l'API avec PostgreSQL
+### Démarrer l'API avec PostgreSQL (mode sûr par défaut)
 
 ```bash
 docker compose up -d postgres
 ./mvnw spring-boot:run
 ```
 
+Ou lancer toute la pile dans Docker (`postgres:16-alpine` sur le port `5432` + API sur le port `8080`) :
+
+```bash
+docker compose up --build
+```
+
+> **Sécurité sandbox** : par défaut (`SANDBOX_ENABLED=false`, y compris dans `docker-compose.yml`), `/api/v1/sandbox/seed` et `/api/v1/sandbox/reset` ne sont pas enregistrés (`404`). Pour utiliser les boutons **Démo Suisse** / **Reset** du cockpit dans un environnement local isolé, activez explicitement le sandbox :
+>
+> ```bash
+> SANDBOX_ENABLED=true ./mvnw spring-boot:run
+> ```
+
 Une fois le service démarré :
 
-- **Cockpit & Chaos Sandbox** : `http://localhost:8080/` (cliquez sur **Démo Suisse** dans la barre latérale pour initialiser un jeu de données complet)
+- **Cockpit interactif** : `http://localhost:8080/`
 - Interface Swagger : `http://localhost:8080/swagger-ui.html`
 - Spécification OpenAPI : `http://localhost:8080/v3/api-docs`
-- Santé et métriques : `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`, `http://localhost:8080/actuator/prometheus` (métriques métier `reconciler.*` et traçabilité d'audit `X-Actor` sur les résolutions et contre-passations)
+- Actuator & observabilité (`health`, `info`, `metrics`, `prometheus`) : `http://localhost:8080/actuator/health`, `http://localhost:8080/actuator/metrics`, `http://localhost:8080/actuator/prometheus` (via `micrometer-registry-prometheus`, incluant les compteurs `reconciler.*` et la jauge `reconciler_manual_review_pending` ; `health.show-details` est à `when_authorized`)
 
-### Tester le scénario complet en une commande
+### Tester le scénario complet en une commande (sans activer le sandbox)
 
-Avec le service lancé en local, ce script crée une nouvelle facture CHF avec référence QRR valide, télécharge sa QR-facture PDF en français, importe deux fois un avis `camt.054.001.08` identique (pour observer `idempotentReplay: true` au second appel) et affiche la balance de vérification CHF équilibrée :
+Avec le service lancé en local (même avec `SANDBOX_ENABLED=false`), ce script crée une facture CHF avec référence QRR valide, télécharge sa QR-facture PDF en français, importe deux fois un avis `camt.054.001.08` identique (pour observer `idempotentReplay: true` au second appel) et affiche la balance de vérification CHF équilibrée :
 
 ```bash
 ./scripts/demo.sh
@@ -157,10 +184,10 @@ Le service embarque une interface d'exploitation et d'audit (`src/main/resources
 | `POST` | `/api/v1/reconciliation/manual-review/{recordId}/allocate` | Affecter manuellement un montant en attente à une facture ouverte |
 | `POST` | `/api/v1/reconciliation/manual-review/{recordId}/acknowledge` | Acquitter un élément de revue sans solde en attente (ex. annulation bancaire) |
 | `GET` | `/api/v1/ledger/entries` | Lister les écritures immuables du grand livre |
-| `POST` | `/api/v1/ledger/entries/{entryId}/reverse` | Enregistrer une contre-passation inverse (protégée contre les doublons) |
+| `POST` | `/api/v1/ledger/entries/{entryId}/reverse` | Contre-passer une écriture GL autonome (`BANK_CHARGE`, protégée contre les doublons) |
 | `GET` | `/api/v1/ledger/trial-balance` | Calculer la balance de vérification PME en temps réel (`?currency=CHF\|EUR`) |
-| `POST` | `/api/v1/sandbox/seed` | Réinitialiser et charger un jeu de données suisse de démonstration (si `reconciler.sandbox.enabled=true`) |
-| `POST` | `/api/v1/sandbox/reset` | Vider les tables transactionnelles du sandbox |
+| `POST` | `/api/v1/sandbox/seed` | Réinitialiser et charger un jeu de données de démonstration (uniquement si `SANDBOX_ENABLED=true`) |
+| `POST` | `/api/v1/sandbox/reset` | Vider les tables transactionnelles du sandbox (uniquement si `SANDBOX_ENABLED=true`) |
 
 ## Licence
 

@@ -195,6 +195,15 @@ public class SandboxApplicationService {
                                 <BookgDt><Dt>%s</Dt></BookgDt>
                                 <ValDt><Dt>%s</Dt></ValDt>
                                 <AcctSvcrRef>CH-SEED-FEE-003</AcctSvcrRef>
+                                <BkTxCd>
+                                    <Domn>
+                                        <Cd>ACMT</Cd>
+                                        <Fmly>
+                                            <Cd>MDOP</Cd>
+                                            <SubFmlyCd>CHRG</SubFmlyCd>
+                                        </Fmly>
+                                    </Domn>
+                                </BkTxCd>
                                 <NtryDtls>
                                     <TxDtls>
                                         <Refs>

@@ -7,6 +7,7 @@ import ch.jinyanshao.reconciler.application.port.out.Iso20022ParserPort;
 import ch.jinyanshao.reconciler.application.port.out.ReconciliationRepositoryPort;
 import ch.jinyanshao.reconciler.application.service.ReconciliationTransactionProcessor.SingleTransactionOutcome;
 import ch.jinyanshao.reconciler.domain.exception.DuplicateResourceException;
+import ch.jinyanshao.reconciler.domain.exception.Iso20022ParsingException;
 import ch.jinyanshao.reconciler.domain.exception.ResourceNotFoundException;
 import ch.jinyanshao.reconciler.domain.model.CreditDebitIndicator;
 import ch.jinyanshao.reconciler.domain.model.Currency;
@@ -38,6 +39,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ReconciliationApplicationServiceTest {
@@ -220,6 +223,21 @@ class ReconciliationApplicationServiceTest {
         when(batchRepo.findById(unknown)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.getBatchDetails(unknown))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    @DisplayName("Parser rejection leaves batches, transactions, invoices, and ledger completely untouched")
+    void parserRejectionWritesNoDatabaseState() {
+        byte[] badPayload = "<malformed-batch/>".getBytes(StandardCharsets.UTF_8);
+        when(batchRepo.findByFileSha256(any())).thenReturn(Optional.empty());
+        when(parser.parse(badPayload)).thenThrow(new Iso20022ParsingException("missing mandatory <TxDtls>/<Amt>"));
+
+        assertThatThrownBy(() -> service.importAndReconcile("bad-batch.xml", badPayload))
+                .isInstanceOf(Iso20022ParsingException.class)
+                .hasMessageContaining("<TxDtls>/<Amt>");
+
+        verify(batchRepo, never()).save(any());
+        verify(processor, never()).processSingleTransaction(any(), any(), any());
     }
 
     private ParsedTransaction sampleTx() {

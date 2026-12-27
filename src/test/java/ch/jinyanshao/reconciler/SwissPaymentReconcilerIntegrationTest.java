@@ -572,25 +572,70 @@ class SwissPaymentReconcilerIntegrationTest {
     }
 
     @Test
-    @DisplayName("Journal entry cannot be reversed twice and bank reversal items can be acknowledged cleanly")
+    @DisplayName("Direct GL reversal is restricted to standalone BANK_CHARGE; sub-ledger entries stay consistent")
     void preventsDoubleReversalAndSupportsReversalReviewAcknowledgement() throws Exception {
-        String qrr = ReferenceChecksumValidator.generateQrReference("21000000000000000000000081");
-        issueInvoice("INV-REV-1", QR_IBAN, ReferenceType.QRR, qrr, "400.00", Currency.CHF);
+        String qrrPaid = ReferenceChecksumValidator.generateQrReference("21000000000000000000000081");
+        InvoiceResponse inv = issueInvoice("INV-REV-1", QR_IBAN, ReferenceType.QRR, qrrPaid, "400.00", Currency.CHF);
 
-        UUID entryId = jdbcTemplate.queryForObject("SELECT id FROM journal_entries LIMIT 1", UUID.class);
-        mockMvc.perform(post("/api/v1/ledger/entries/{id}/reverse", entryId)
+        UUID invoiceIssuedEntryId = jdbcTemplate.queryForObject(
+                "SELECT id FROM journal_entries WHERE entry_type = 'INVOICE_ISSUED' LIMIT 1", UUID.class);
+
+        // 1. Direct GL reversal of INVOICE_ISSUED must be rejected (use /invoices/{id}/cancel instead)
+        mockMvc.perform(post("/api/v1/ledger/entries/{id}/reverse", invoiceIssuedEntryId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"Audit correction\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.entryType").value("REVERSAL"));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("/cancel")));
 
-        // Second reversal of same entry must fail with 409 Conflict
-        mockMvc.perform(post("/api/v1/ledger/entries/{id}/reverse", entryId)
+        // 2. Import payment settlement + explicit bank charge via camt.053
+        String camt053 = buildCamt053(
+                "MSG-REV-53",
+                QR_IBAN,
+                List.of(txBlock("TX-REV-PAY", "400.00", "CHF", "CRDT", "QRR", qrrPaid)),
+                "TX-REV-FEE", "18.00", "CHF"
+        );
+        mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(camt053))
+                .andExpect(status().isOk());
+
+        UUID paymentEntryId = jdbcTemplate.queryForObject(
+                "SELECT id FROM journal_entries WHERE entry_type = 'PAYMENT_SETTLEMENT' LIMIT 1", UUID.class);
+        UUID bankChargeEntryId = jdbcTemplate.queryForObject(
+                "SELECT id FROM journal_entries WHERE entry_type = 'BANK_CHARGE' LIMIT 1", UUID.class);
+        int entriesBefore = countJournalEntries();
+
+        // Direct GL reversal of PAYMENT_SETTLEMENT must be rejected to keep invoice PAID state & AR 1100 in sync
+        mockMvc.perform(post("/api/v1/ledger/entries/{id}/reverse", paymentEntryId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Should not desync invoice\"}"))
+                .andExpect(status().isBadRequest());
+        assertThat(countJournalEntries()).isEqualTo(entriesBefore);
+        mockMvc.perform(get("/api/v1/invoices/{id}", inv.id()))
+                .andExpect(jsonPath("$.status").value("PAID"))
+                .andExpect(jsonPath("$.paidAmount").value(400.00));
+
+        // 3. Direct GL reversal of standalone BANK_CHARGE succeeds once and blocks duplicate reversal (409)
+        mockMvc.perform(post("/api/v1/ledger/entries/{id}/reverse", bankChargeEntryId)
+                        .header("X-Actor", "claire.audit")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Bank refunded clearing fee\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entryType").value("REVERSAL"))
+                .andExpect(jsonPath("$.createdBy").value("claire.audit"));
+
+        mockMvc.perform(post("/api/v1/ledger/entries/{id}/reverse", bankChargeEntryId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"Duplicate retry\"}"))
                 .andExpect(status().isConflict());
 
-        // Bank reversal notification (RvslInd=true) enters manual review and closes via /acknowledge
+        TrialBalanceResponse tb = fetchTrialBalance(Currency.CHF);
+        assertThat(tb.balanced()).isTrue();
+        assertAccountNet(tb, "6940", "0.00");
+        assertAccountNet(tb, "1020", "400.00");
+        assertAccountNet(tb, "1100", "0.00");
+
+        // 4. Bank reversal notification (RvslInd=true) enters manual review and closes via /acknowledge
         String rvslXml = """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
@@ -631,6 +676,171 @@ class SwissPaymentReconcilerIntegrationTest {
                 .andExpect(jsonPath("$.resolved").value(true))
                 .andExpect(jsonPath("$.requiresManualReview").value(false))
                 .andExpect(jsonPath("$.resolvedBy").value("bob.controller"));
+    }
+
+    @Test
+    @DisplayName("Rejected malformed batch XML leaves invoices, batches, transactions, and ledger completely unchanged")
+    void rejectsMalformedBatchWithoutMutatingInvoicesOrLedger() throws Exception {
+        String qrr = ReferenceChecksumValidator.generateQrReference("21000000000000000000000088");
+        InvoiceResponse inv = issueInvoice("INV-MAL-1", QR_IBAN, ReferenceType.QRR, qrr, "1000.00", Currency.CHF);
+
+        String missingTxAmtXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+                  <BkToCstmrDbtCdtNtfctn>
+                    <GrpHdr><MsgId>MSG-MAL-MISSING</MsgId><CreDtTm>2026-12-02T14:00:00+01:00</CreDtTm></GrpHdr>
+                    <Ntfctn>
+                      <Id>NTF-MAL-1</Id>
+                      <Acct><Id><IBAN>%s</IBAN></Id><Ccy>CHF</Ccy></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">1000.00</Amt>
+                        <CdtDbtInd>CRDT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt>
+                        <ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <NtryDtls>
+                          <TxDtls>
+                            <Refs><AcctSvcrRef>TX-MAL-1</AcctSvcrRef></Refs>
+                            <Amt Ccy="CHF">600.00</Amt>
+                            <RmtInf><Strd><CdtrRefInf><Tp><CdOrPrtry><Prtry>QRR</Prtry></CdOrPrtry></Tp><Ref>%s</Ref></CdtrRefInf></Strd></RmtInf>
+                          </TxDtls>
+                          <TxDtls>
+                            <Refs><AcctSvcrRef>TX-MAL-2</AcctSvcrRef></Refs>
+                            <RmtInf><Strd><CdtrRefInf><Tp><CdOrPrtry><Prtry>QRR</Prtry></CdOrPrtry></Tp><Ref>%s</Ref></CdtrRefInf></Strd></RmtInf>
+                          </TxDtls>
+                        </NtryDtls>
+                      </Ntry>
+                    </Ntfctn>
+                  </BkToCstmrDbtCdtNtfctn>
+                </Document>
+                """.formatted(QR_IBAN, qrr, qrr);
+
+        mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(missingTxAmtXml))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.title").value("ISO 20022 Message Rejected"));
+
+        String inconsistentSumXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+                  <BkToCstmrDbtCdtNtfctn>
+                    <GrpHdr><MsgId>MSG-MAL-SUM</MsgId><CreDtTm>2026-12-02T14:05:00+01:00</CreDtTm></GrpHdr>
+                    <Ntfctn>
+                      <Id>NTF-MAL-2</Id>
+                      <Acct><Id><IBAN>%s</IBAN></Id><Ccy>CHF</Ccy></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">1200.00</Amt>
+                        <CdtDbtInd>CRDT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt>
+                        <ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <NtryDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-SUM-1</AcctSvcrRef></Refs><Amt Ccy="CHF">500.00</Amt></TxDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-SUM-2</AcctSvcrRef></Refs><Amt Ccy="CHF">500.00</Amt></TxDtls>
+                        </NtryDtls>
+                      </Ntry>
+                    </Ntfctn>
+                  </BkToCstmrDbtCdtNtfctn>
+                </Document>
+                """.formatted(QR_IBAN);
+
+        mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(inconsistentSumXml))
+                .andExpect(status().isUnprocessableContent());
+
+        // Verify zero unintended DB or invoice mutations
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM import_batches", Integer.class)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM bank_transactions", Integer.class)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM reconciliation_records", Integer.class)).isZero();
+        assertThat(countJournalEntries()).isEqualTo(1); // Only original INVOICE_ISSUED
+
+        mockMvc.perform(get("/api/v1/invoices/{id}", inv.id()))
+                .andExpect(jsonPath("$.status").value("OPEN"))
+                .andExpect(jsonPath("$.paidAmount").value(0));
+
+        TrialBalanceResponse tb = fetchTrialBalance(Currency.CHF);
+        assertThat(tb.balanced()).isTrue();
+        assertAccountNet(tb, "1020", "0.00");
+        assertAccountNet(tb, "1100", "1000.00");
+    }
+
+    @Test
+    @DisplayName("Unsupported outgoing DBIT payments route to manual review instead of 6940 Bank Charges")
+    void routesUnsupportedOutgoingDebitsToManualReviewWithoutPostingBankCharges() throws Exception {
+        String debitStmtXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+                  <BkToCstmrStmt>
+                    <GrpHdr><MsgId>MSG-DBIT-OUT-1</MsgId><CreDtTm>2026-12-02T22:00:00+01:00</CreDtTm></GrpHdr>
+                    <Stmt>
+                      <Id>STMT-DBIT-1</Id>
+                      <Acct><Id><IBAN>%s</IBAN></Id><Ccy>CHF</Ccy></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">4500.00</Amt>
+                        <CdtDbtInd>DBIT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt>
+                        <ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <AcctSvcrRef>TX-SUPPLIER-WIRE-1</AcctSvcrRef>
+                        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>ICDT</Cd><SubFmlyCd>STDO</SubFmlyCd></Fmly></Domn></BkTxCd>
+                        <AddtlNtryInf>Outgoing supplier payment</AddtlNtryInf>
+                      </Ntry>
+                      <Ntry>
+                        <Amt Ccy="CHF">800.00</Amt>
+                        <CdtDbtInd>DBIT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt>
+                        <ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <AcctSvcrRef>TX-UNCODED-DBIT-1</AcctSvcrRef>
+                        <AddtlNtryInf>Consulting fee payout</AddtlNtryInf>
+                      </Ntry>
+                    </Stmt>
+                  </BkToCstmrStmt>
+                </Document>
+                """.formatted(QR_IBAN);
+
+        MvcResult res = mockMvc.perform(post("/api/v1/reconciliation/import/xml")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(debitStmtXml))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.records.length()").value(2))
+                .andExpect(jsonPath("$.records[0].outcome").value("IGNORED_NON_CREDIT"))
+                .andExpect(jsonPath("$.records[0].requiresManualReview").value(true))
+                .andExpect(jsonPath("$.records[0].journalEntryId").doesNotExist())
+                .andExpect(jsonPath("$.records[1].outcome").value("IGNORED_NON_CREDIT"))
+                .andExpect(jsonPath("$.records[1].requiresManualReview").value(true))
+                .andExpect(jsonPath("$.records[1].journalEntryId").doesNotExist())
+                .andReturn();
+
+        // Zero bank charge postings (6940 == 0.00)
+        assertThat(countJournalEntries()).isZero();
+        TrialBalanceResponse tb = fetchTrialBalance(Currency.CHF);
+        assertThat(tb.balanced()).isTrue();
+        assertAccountNet(tb, "6940", "0.00");
+        assertAccountNet(tb, "1020", "0.00");
+
+        // Both appear in manual review queue with no invoice suggestions and close cleanly via /acknowledge
+        mockMvc.perform(get("/api/v1/reconciliation/manual-review"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].suggestions.length()").value(0));
+
+        var recordsNode = objectMapper.readTree(res.getResponse().getContentAsString()).path("records");
+        for (int i = 0; i < recordsNode.size(); i++) {
+            String recId = recordsNode.get(i).path("id").asString();
+            mockMvc.perform(post("/api/v1/reconciliation/manual-review/{id}/acknowledge", recId)
+                            .header("X-Actor", "finance.reviewer")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"resolutionNote\":\"Handled in AP ledger\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.resolved").value(true));
+        }
+
+        mockMvc.perform(get("/api/v1/reconciliation/manual-review"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
     }
 
     private InvoiceResponse issueInvoice(
@@ -694,7 +904,20 @@ class SwissPaymentReconcilerIntegrationTest {
                 """.formatted(acctSvcrRef, ccy, amount, ind, tpXml, ref);
     }
 
+    private String sumTxBlockAmounts(List<String> txBlocks) {
+        var pattern = java.util.regex.Pattern.compile("<Amt\\s+Ccy=\"[^\"]+\">([^<]+)</Amt>");
+        BigDecimal total = BigDecimal.ZERO;
+        for (String block : txBlocks) {
+            var matcher = pattern.matcher(block);
+            if (matcher.find()) {
+                total = total.add(new BigDecimal(matcher.group(1).trim()));
+            }
+        }
+        return total.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+    }
+
     private String buildCamt054(String msgId, String accountIban, List<String> txBlocks) {
+        String entryTotal = sumTxBlockAmounts(txBlocks);
         return """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
@@ -704,7 +927,7 @@ class SwissPaymentReconcilerIntegrationTest {
                             <Id>NTF-1</Id>
                             <Acct><Id><IBAN>%s</IBAN></Id><Ccy>CHF</Ccy></Acct>
                             <Ntry>
-                                <Amt Ccy="CHF">1.00</Amt>
+                                <Amt Ccy="CHF">%s</Amt>
                                 <CdtDbtInd>CRDT</CdtDbtInd>
                                 <Sts><Cd>BOOK</Cd></Sts>
                                 <BookgDt><Dt>2026-12-02</Dt></BookgDt>
@@ -714,7 +937,7 @@ class SwissPaymentReconcilerIntegrationTest {
                         </Ntfctn>
                     </BkToCstmrDbtCdtNtfctn>
                 </Document>
-                """.formatted(msgId, accountIban, String.join("\n", txBlocks));
+                """.formatted(msgId, accountIban, entryTotal, String.join("\n", txBlocks));
     }
 
     private String buildCamt054NoRef(String msgId, String accountIban, String bankRef, String amount, String ccy) {
@@ -745,6 +968,7 @@ class SwissPaymentReconcilerIntegrationTest {
             String msgId, String accountIban, List<String> creditTxBlocks,
             String feeRef, String feeAmt, String feeCcy
     ) {
+        String creditTotal = sumTxBlockAmounts(creditTxBlocks);
         return """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
@@ -754,7 +978,7 @@ class SwissPaymentReconcilerIntegrationTest {
                             <Id>STMT-1</Id>
                             <Acct><Id><IBAN>%s</IBAN></Id><Ccy>CHF</Ccy></Acct>
                             <Ntry>
-                                <Amt Ccy="CHF">1.00</Amt>
+                                <Amt Ccy="CHF">%s</Amt>
                                 <CdtDbtInd>CRDT</CdtDbtInd>
                                 <Sts><Cd>BOOK</Cd></Sts>
                                 <BookgDt><Dt>2026-12-02</Dt></BookgDt>
@@ -768,11 +992,12 @@ class SwissPaymentReconcilerIntegrationTest {
                                 <BookgDt><Dt>2026-12-02</Dt></BookgDt>
                                 <ValDt><Dt>2026-12-02</Dt></ValDt>
                                 <AcctSvcrRef>%s</AcctSvcrRef>
+                                <BkTxCd><Domn><Cd>ACMT</Cd><Fmly><Cd>MDOP</Cd><SubFmlyCd>CHRG</SubFmlyCd></Fmly></Domn></BkTxCd>
                                 <AddtlNtryInf>Bank fee</AddtlNtryInf>
                             </Ntry>
                         </Stmt>
                     </BkToCstmrStmt>
                 </Document>
-                """.formatted(msgId, accountIban, String.join("\n", creditTxBlocks), feeCcy, feeAmt, feeRef);
+                """.formatted(msgId, accountIban, creditTotal, String.join("\n", creditTxBlocks), feeCcy, feeAmt, feeRef);
     }
 }

@@ -46,6 +46,7 @@ public class BankTransactionJpaAdapter implements BankTransactionRepositoryPort 
                 tx.debtorName(),
                 tx.debtorIban(),
                 tx.remittanceUnstructured(),
+                tx.bankTxCode(),
                 tx.importedAt()
         );
         return toDomain(repository.saveAndFlush(entity));
@@ -87,7 +88,8 @@ public class BankTransactionJpaAdapter implements BankTransactionRepositoryPort 
                 entity.getDebtorName(),
                 entity.getDebtorIban(),
                 entity.getRemittanceUnstructured(),
-                entity.getImportedAt()
+                entity.getImportedAt(),
+                entity.getBankTxCode()
         );
     }
 }

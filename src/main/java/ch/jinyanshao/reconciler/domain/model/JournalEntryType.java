@@ -7,5 +7,13 @@ public enum JournalEntryType {
     SUSPENSE_RECEIPT,
     MANUAL_ALLOCATION,
     BANK_CHARGE,
-    REVERSAL
+    REVERSAL;
+
+    /**
+     * Only standalone GL postings that do not own invoice receivable or suspense sub-ledger state
+     * may be reversed directly via the raw ledger reversal endpoint.
+     */
+    public boolean supportsDirectGlReversal() {
+        return this == BANK_CHARGE;
+    }
 }

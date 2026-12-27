@@ -172,23 +172,55 @@ class ReconciliationEngineTest {
     }
 
     @Test
-    @DisplayName("Debit movements and reversals never settle customer invoices")
+    @DisplayName("Only explicit ISO 20022 CHRG/FEES debits post to 6940; other debits and reversals route to manual review")
     void debitAndReversalNeverSettleInvoices() {
         Invoice invoice = openQrInvoice("200.00", Currency.CHF);
 
-        BankTransaction debitFee = new BankTransaction(
-                UUID.randomUUID(), UUID.randomUUID(), QR_IBAN, "KEY-DBIT", Iso20022MessageType.CAMT_053_001_08,
+        // 1. Explicit ISO 20022 bank charge (ACMT/MDOP/CHRG) -> posts Dr 6940 / Cr 1020
+        BankTransaction explicitFee = new BankTransaction(
+                UUID.randomUUID(), UUID.randomUUID(), QR_IBAN, "KEY-DBIT-FEE", Iso20022MessageType.CAMT_053_001_08,
                 "FEE-001", null, CreditDebitIndicator.DBIT, false,
                 LocalDate.of(2026, 12, 2), LocalDate.of(2026, 12, 2),
-                Money.of("15.00", Currency.CHF), null, null, null, null, null, "Monthly bank fee", NOW
+                Money.of("15.00", Currency.CHF), null, null, null, null, null, "Monthly bank fee", NOW,
+                "ACMT/MDOP/CHRG"
         );
-        ReconciliationDecision debitDecision = engine.reconcile(debitFee, Optional.of(invoice), NOW);
-        assertThat(debitDecision.outcome()).isEqualTo(ReconciliationOutcome.IGNORED_NON_CREDIT);
-        assertThat(debitDecision.updatedInvoice()).isEmpty();
-        assertThat(debitDecision.journalEntry()).isPresent();
-        assertThat(debitDecision.journalEntry().get().lines())
+        ReconciliationDecision feeDecision = engine.reconcile(explicitFee, Optional.of(invoice), NOW);
+        assertThat(feeDecision.outcome()).isEqualTo(ReconciliationOutcome.IGNORED_NON_CREDIT);
+        assertThat(feeDecision.requiresManualReview()).isFalse();
+        assertThat(feeDecision.updatedInvoice()).isEmpty();
+        assertThat(feeDecision.journalEntry()).isPresent();
+        assertThat(feeDecision.journalEntry().get().lines())
                 .anyMatch(l -> l.accountCode() == AccountCode.BANK_CHARGES && l.side() == EntrySide.DEBIT);
 
+        // 2. Outgoing supplier payment (PMNT/ICDT/STDO) -> NOT classified as bank charge; manual review, no posting
+        BankTransaction supplierWire = new BankTransaction(
+                UUID.randomUUID(), UUID.randomUUID(), QR_IBAN, "KEY-DBIT-SUPP", Iso20022MessageType.CAMT_053_001_08,
+                "WIRE-001", null, CreditDebitIndicator.DBIT, false,
+                LocalDate.of(2026, 12, 2), LocalDate.of(2026, 12, 2),
+                Money.of("4500.00", Currency.CHF), null, null, null, "Supplier AG", null, "Supplier invoice", NOW,
+                "PMNT/ICDT/STDO"
+        );
+        ReconciliationDecision supplierDecision = engine.reconcile(supplierWire, Optional.of(invoice), NOW);
+        assertThat(supplierDecision.outcome()).isEqualTo(ReconciliationOutcome.IGNORED_NON_CREDIT);
+        assertThat(supplierDecision.requiresManualReview()).isTrue();
+        assertThat(supplierDecision.updatedInvoice()).isEmpty();
+        assertThat(supplierDecision.journalEntry()).isEmpty();
+
+        // 3. Uncoded DBIT (missing BkTxCd, even with "fee" text) -> NOT silently booked as bank charge
+        BankTransaction uncodedDebit = new BankTransaction(
+                UUID.randomUUID(), UUID.randomUUID(), QR_IBAN, "KEY-DBIT-UNCODED", Iso20022MessageType.CAMT_053_001_08,
+                "OUT-002", null, CreditDebitIndicator.DBIT, false,
+                LocalDate.of(2026, 12, 2), LocalDate.of(2026, 12, 2),
+                Money.of("800.00", Currency.CHF), null, null, null, "Advisor SA", null, "Consulting fee", NOW,
+                null
+        );
+        ReconciliationDecision uncodedDecision = engine.reconcile(uncodedDebit, Optional.of(invoice), NOW);
+        assertThat(uncodedDecision.outcome()).isEqualTo(ReconciliationOutcome.IGNORED_NON_CREDIT);
+        assertThat(uncodedDecision.requiresManualReview()).isTrue();
+        assertThat(uncodedDecision.updatedInvoice()).isEmpty();
+        assertThat(uncodedDecision.journalEntry()).isEmpty();
+
+        // 4. Bank reversal indicator -> manual review, no posting
         BankTransaction reversalTx = new BankTransaction(
                 UUID.randomUUID(), UUID.randomUUID(), QR_IBAN, "KEY-RVSL", Iso20022MessageType.CAMT_054_001_08,
                 "RVSL-001", null, CreditDebitIndicator.CRDT, true,
@@ -200,6 +232,7 @@ class ReconciliationEngineTest {
         ReconciliationDecision reversalDecision = engine.reconcile(reversalTx, Optional.of(invoice), NOW);
         assertThat(reversalDecision.outcome()).isEqualTo(ReconciliationOutcome.IGNORED_NON_CREDIT);
         assertThat(reversalDecision.updatedInvoice()).isEmpty();
+        assertThat(reversalDecision.journalEntry()).isEmpty();
         assertThat(reversalDecision.requiresManualReview()).isTrue();
     }
 

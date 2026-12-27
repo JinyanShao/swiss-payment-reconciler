@@ -62,6 +62,15 @@
                     <Dt>2026-12-02</Dt>
                 </ValDt>
                 <AcctSvcrRef>CH-BANK-FEE-20261202-0099</AcctSvcrRef>
+                <BkTxCd>
+                    <Domn>
+                        <Cd>ACMT</Cd>
+                        <Fmly>
+                            <Cd>MDOP</Cd>
+                            <SubFmlyCd>CHRG</SubFmlyCd>
+                        </Fmly>
+                    </Domn>
+                </BkTxCd>
                 <AddtlNtryInf>Monthly Swiss QR clearing fee</AddtlNtryInf>
             </Ntry>
         </Stmt>

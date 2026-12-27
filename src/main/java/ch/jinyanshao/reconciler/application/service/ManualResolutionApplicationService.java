@@ -203,6 +203,18 @@ public class ManualResolutionApplicationService {
         if (original.entryType() == JournalEntryType.REVERSAL) {
             throw new DomainValidationException("Cannot reverse a reversal journal entry: " + journalEntryId);
         }
+        if (original.entryType() == JournalEntryType.INVOICE_ISSUED) {
+            throw new DomainValidationException(
+                    ("Journal entry %s (INVOICE_ISSUED) is owned by the invoice sub-ledger; "
+                            + "use POST /api/v1/invoices/{id}/cancel to cancel an OPEN invoice and reverse its ledger entry atomically")
+                            .formatted(journalEntryId));
+        }
+        if (!original.entryType().supportsDirectGlReversal()) {
+            throw new DomainValidationException(
+                    ("Direct GL reversal of %s journal entry %s is not permitted because it is linked to "
+                            + "invoice/reconciliation sub-ledger state and would desynchronize balances")
+                            .formatted(original.entryType(), journalEntryId));
+        }
         if (ledgerRepository.existsByReversalOfEntryId(journalEntryId)) {
             throw new DuplicateResourceException(
                     "Journal entry %s has already been reversed".formatted(journalEntryId));

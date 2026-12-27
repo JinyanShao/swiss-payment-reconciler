@@ -46,7 +46,7 @@ public class LedgerController {
     }
 
     @PostMapping("/entries/{entryId}/reverse")
-    @Operation(summary = "Post an immutable opposite-side reversal entry for an existing journal entry")
+    @Operation(summary = "Post an immutable opposite-side reversal for a standalone GL entry (BANK_CHARGE); sub-ledger entries require their lifecycle workflow")
     public JournalEntryResponse reverseEntry(
             @PathVariable UUID entryId,
             @RequestHeader(value = "X-Actor", required = false) String actor,

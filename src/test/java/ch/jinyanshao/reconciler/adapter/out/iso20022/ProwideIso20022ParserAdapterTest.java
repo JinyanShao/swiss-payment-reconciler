@@ -61,9 +61,10 @@ class ProwideIso20022ParserAdapterTest {
         // Same bank credit in camt.053 and camt.054 yields identical idempotency key
         assertThat(msg53.transactions().get(0).idempotencyKey())
                 .isEqualTo(msg54.transactions().get(0).idempotencyKey());
-        // Second entry is a DBIT bank charge
+        // Second entry is a DBIT bank charge with structured ISO 20022 BkTxCd
         assertThat(msg53.transactions().get(1).creditDebitIndicator()).isEqualTo(CreditDebitIndicator.DBIT);
         assertThat(msg53.transactions().get(1).amount()).isEqualTo(Money.of("12.50", Currency.CHF));
+        assertThat(msg53.transactions().get(1).bankTxCode()).isEqualTo("ACMT/MDOP/CHRG");
     }
 
     @Test
@@ -220,5 +221,195 @@ class ProwideIso20022ParserAdapterTest {
         assertThatThrownBy(() -> parser.parse(xml.getBytes(StandardCharsets.UTF_8)))
                 .isInstanceOf(Iso20022ParsingException.class)
                 .hasMessageContaining("strictly positive");
+    }
+
+    @Test
+    @DisplayName("Valid single-transaction TxDtls without individual Amt falls back to Ntry Amt")
+    void allowsSingleTransactionFallbackToEntryAmount() {
+        String xml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+                  <BkToCstmrDbtCdtNtfctn>
+                    <GrpHdr><MsgId>SINGLE-FALLBACK</MsgId><CreDtTm>2026-12-02T10:00:00+01:00</CreDtTm></GrpHdr>
+                    <Ntfctn>
+                      <Id>N1</Id>
+                      <Acct><Id><IBAN>CH4431999123000889012</IBAN></Id></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">350.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt><ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <NtryDtls>
+                          <TxDtls>
+                            <Refs><AcctSvcrRef>TX-SINGLE-01</AcctSvcrRef></Refs>
+                            <RmtInf><Strd><CdtrRefInf>
+                              <Tp><CdOrPrtry><Prtry>QRR</Prtry></CdOrPrtry></Tp>
+                              <Ref>210000000003139471430009017</Ref>
+                            </CdtrRefInf></Strd></RmtInf>
+                          </TxDtls>
+                        </NtryDtls>
+                      </Ntry>
+                    </Ntfctn>
+                  </BkToCstmrDbtCdtNtfctn>
+                </Document>
+                """;
+
+        ParsedBankMessage parsed = parser.parse(xml.getBytes(StandardCharsets.UTF_8));
+        assertThat(parsed.transactions()).hasSize(1);
+        assertThat(parsed.transactions().getFirst().amount()).isEqualTo(Money.of("350.00", Currency.CHF));
+        assertThat(parsed.transactions().getFirst().idempotencyKey()).isEqualTo("REF:TX-SINGLE-01");
+    }
+
+    @Test
+    @DisplayName("Rejects multi-transaction batch entry when one TxDtls omits Amt (refuses entry total fallback)")
+    void rejectsBatchEntryWithSingleMissingTransactionAmount() {
+        String xml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+                  <BkToCstmrDbtCdtNtfctn>
+                    <GrpHdr><MsgId>BATCH-MISSING-ONE</MsgId><CreDtTm>2026-12-02T10:00:00+01:00</CreDtTm></GrpHdr>
+                    <Ntfctn>
+                      <Id>N1</Id>
+                      <Acct><Id><IBAN>CH4431999123000889012</IBAN></Id></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt><ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <NtryDtls>
+                          <TxDtls>
+                            <Refs><AcctSvcrRef>TX-1</AcctSvcrRef></Refs>
+                            <Amt Ccy="CHF">600.00</Amt>
+                          </TxDtls>
+                          <TxDtls>
+                            <Refs><AcctSvcrRef>TX-2</AcctSvcrRef></Refs>
+                          </TxDtls>
+                        </NtryDtls>
+                      </Ntry>
+                    </Ntfctn>
+                  </BkToCstmrDbtCdtNtfctn>
+                </Document>
+                """;
+
+        assertThatThrownBy(() -> parser.parse(xml.getBytes(StandardCharsets.UTF_8)))
+                .isInstanceOf(Iso20022ParsingException.class)
+                .hasMessageContaining("missing mandatory <TxDtls>/<Amt>")
+                .hasMessageContaining("#2");
+    }
+
+    @Test
+    @DisplayName("Rejects multi-transaction batch entry when multiple TxDtls omit Amt")
+    void rejectsBatchEntryWithMultipleMissingTransactionAmounts() {
+        String xml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+                  <BkToCstmrDbtCdtNtfctn>
+                    <GrpHdr><MsgId>BATCH-MISSING-MULTI</MsgId><CreDtTm>2026-12-02T10:00:00+01:00</CreDtTm></GrpHdr>
+                    <Ntfctn>
+                      <Id>N1</Id>
+                      <Acct><Id><IBAN>CH4431999123000889012</IBAN></Id></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">900.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt><ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <NtryDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-1</AcctSvcrRef></Refs></TxDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-2</AcctSvcrRef></Refs><Amt Ccy="CHF">300.00</Amt></TxDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-3</AcctSvcrRef></Refs></TxDtls>
+                        </NtryDtls>
+                      </Ntry>
+                    </Ntfctn>
+                  </BkToCstmrDbtCdtNtfctn>
+                </Document>
+                """;
+
+        assertThatThrownBy(() -> parser.parse(xml.getBytes(StandardCharsets.UTF_8)))
+                .isInstanceOf(Iso20022ParsingException.class)
+                .hasMessageContaining("#1, #3");
+    }
+
+    @Test
+    @DisplayName("Rejects batch and single-tx entries whose Ntry Amt is inconsistent with TxDtls amounts")
+    void rejectsInconsistentEntryAndTransactionAmounts() {
+        String inconsistentBatch = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+                  <BkToCstmrDbtCdtNtfctn>
+                    <GrpHdr><MsgId>BATCH-SUM-MISMATCH</MsgId><CreDtTm>2026-12-02T10:00:00+01:00</CreDtTm></GrpHdr>
+                    <Ntfctn>
+                      <Id>N1</Id>
+                      <Acct><Id><IBAN>CH4431999123000889012</IBAN></Id></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">1500.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt><ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <NtryDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-1</AcctSvcrRef></Refs><Amt Ccy="CHF">600.00</Amt></TxDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-2</AcctSvcrRef></Refs><Amt Ccy="CHF">400.00</Amt></TxDtls>
+                        </NtryDtls>
+                      </Ntry>
+                    </Ntfctn>
+                  </BkToCstmrDbtCdtNtfctn>
+                </Document>
+                """;
+
+        assertThatThrownBy(() -> parser.parse(inconsistentBatch.getBytes(StandardCharsets.UTF_8)))
+                .isInstanceOf(Iso20022ParsingException.class)
+                .hasMessageContaining("inconsistent");
+
+        String inconsistentSingle = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+                  <BkToCstmrStmt>
+                    <GrpHdr><MsgId>SINGLE-MISMATCH</MsgId><CreDtTm>2026-12-02T22:00:00+01:00</CreDtTm></GrpHdr>
+                    <Stmt>
+                      <Id>S1</Id>
+                      <Acct><Id><IBAN>CH4431999123000889012</IBAN></Id></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">500.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt><ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <NtryDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-SINGLE</AcctSvcrRef></Refs><Amt Ccy="CHF">450.00</Amt></TxDtls>
+                        </NtryDtls>
+                      </Ntry>
+                    </Stmt>
+                  </BkToCstmrStmt>
+                </Document>
+                """;
+
+        assertThatThrownBy(() -> parser.parse(inconsistentSingle.getBytes(StandardCharsets.UTF_8)))
+                .isInstanceOf(Iso20022ParsingException.class)
+                .hasMessageContaining("inconsistent");
+    }
+
+    @Test
+    @DisplayName("Skips raw sum check when entry carries charges (gross vs net) or FX currency differences")
+    void allowsGrossNetDifferenceWhenChargesOrDifferentCurrenciesPresent() {
+        String xmlWithCharges = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+                  <BkToCstmrStmt>
+                    <GrpHdr><MsgId>CHARGES-NET</MsgId><CreDtTm>2026-12-02T22:00:00+01:00</CreDtTm></GrpHdr>
+                    <Stmt>
+                      <Id>S1</Id>
+                      <Acct><Id><IBAN>CH4431999123000889012</IBAN></Id></Acct>
+                      <Ntry>
+                        <Amt Ccy="CHF">995.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+                        <Sts><Cd>BOOK</Cd></Sts>
+                        <BookgDt><Dt>2026-12-02</Dt></BookgDt><ValDt><Dt>2026-12-02</Dt></ValDt>
+                        <Chrgs><TtlChrgsAndTaxAmt Ccy="CHF">5.00</TtlChrgsAndTaxAmt></Chrgs>
+                        <NtryDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-GROSS-1</AcctSvcrRef></Refs><Amt Ccy="CHF">600.00</Amt></TxDtls>
+                          <TxDtls><Refs><AcctSvcrRef>TX-GROSS-2</AcctSvcrRef></Refs><Amt Ccy="CHF">400.00</Amt></TxDtls>
+                        </NtryDtls>
+                      </Ntry>
+                    </Stmt>
+                  </BkToCstmrStmt>
+                </Document>
+                """;
+
+        ParsedBankMessage parsed = parser.parse(xmlWithCharges.getBytes(StandardCharsets.UTF_8));
+        assertThat(parsed.transactions()).hasSize(2);
+        assertThat(parsed.transactions().get(0).amount()).isEqualTo(Money.of("600.00", Currency.CHF));
+        assertThat(parsed.transactions().get(1).amount()).isEqualTo(Money.of("400.00", Currency.CHF));
     }
 }

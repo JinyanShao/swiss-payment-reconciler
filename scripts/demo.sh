@@ -53,7 +53,7 @@ echo "${INVOICE_JSON}"
 INVOICE_ID=$(printf '%s' "${INVOICE_JSON}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")
 echo "   Created Invoice ID: ${INVOICE_ID}"
 
-echo "3) Downloading SIX-compliant QR-Bill PDF (French layout) to ${OUT_PDF} ..."
+echo "3) Downloading Swiss QR-Bill PDF (French layout) to ${OUT_PDF} ..."
 curl -fsS "${BASE_URL}/api/v1/invoices/${INVOICE_ID}/qrbill?format=PDF&language=FR" -o "${OUT_PDF}"
 ls -lh "${OUT_PDF}"
 
